@@ -41,7 +41,7 @@ RNG = random.Random(1847)
 def parse_args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     opts = {"render": None, "samples": "128", "res": "1920x1080", "save": None,
-            "cams": "hero,gate,fountain,portico,aerial,study,office,desk"}
+            "cams": "hero,gate,fountain,portico,aerial,study,desk,desktop"}
     i = 0
     while i < len(argv):
         key = argv[i].lstrip("-")
@@ -1793,19 +1793,20 @@ def build_texts(coll, M):
 
 
 # =============================================================================
-#  INTERIOR - the President's Study (piano nobile, west end of the main block)
-#  A real room carved out of the palace: the three front windows and the west
-#  window are glazed straight through, so the low sun pours in. The working
-#  desk recreates the student's desk from the reference photo.
+#  INTERIOR - the Presidential Office (piano nobile, west end of the main block)
+#  A real room carved out of the palace. The three front windows and the west
+#  window are glazed straight through, so the low sun and the garden show.
+#  Furnished as a head of state's office of the 1840s: silk damask, ivory and
+#  gilt boiserie, a mahogany partners' desk, state portrait and flags.
 # =============================================================================
 ROOM = (-23.4, -12.6, -13.4, -3.0, PN0, 14.1)          # x0, x1, y0, y1, z0, z1
 FLOOR_Z = PN0 + 0.03
 STUDY_WINDOW = {"through": 0.75, "glass": "clear_glass"}
-DESK_Y = -8.3
-DESK_TOP = 0.76
+DESK_C = (-21.15, -7.6)       # centre of the President's desk (world x, y)
+DESK_H = 0.78                 # writing surface height
 TEXT_JOBS = []        # (name, body, size, matrix, mat, extrude, spacing, font_kind, line_space, align)
 LIGHT_JOBS = []       # (name, type, matrix, energy, color, size, size_y, portal)
-EXPOSURE = {"study": 0.8, "office": 0.8, "desk": 0.45}
+EXPOSURE = {"study": 1.0, "desk": 0.95, "desktop": 0.75}
 
 
 def I(mat, geo, m=None, key=None, origin=None):
@@ -1815,7 +1816,7 @@ def I(mat, geo, m=None, key=None, origin=None):
 
 def wall_frames():
     x0, x1, y0, y1 = ROOM[0], ROOM[1], ROOM[2], ROOM[3]
-    # local frame: x along wall, +y into the wall, z up; room is at local y < 0
+    # local frame: x along wall, +y INTO the wall, z up; the room is at local y < 0
     return {
         "front": (Tm(0, y0, 0) @ RZ(pi), -x1, -x0),
         "back": (Tm(0, y1, 0), x0, x1),
@@ -1825,12 +1826,16 @@ def wall_frames():
 
 
 def desk_frame():
-    """Desk frame: u to the right (seated), v away from the sitter toward the wall, z up from floor."""
-    return Tm(ROOM[0] + 0.72, DESK_Y, FLOOR_Z) @ RZ(pi / 2)
+    """u along the desk (President's right = +u), v toward the visitors (+world X), z up from the floor."""
+    return Tm(DESK_C[0], DESK_C[1], FLOOR_Z) @ RZ(-pi / 2)
+
+
+def facing(x, y, toward):
+    """Frame at (x, y) on the floor whose local +Y faces the world direction `toward` (angle in radians)."""
+    return Tm(x, y, FLOOR_Z) @ RZ(toward - pi / 2)
 
 
 def grid_surface(nu, nv, fn):
-    """Grid surface from fn(i/nu, j/nv) -> (x, y, z)."""
     v, f = [], []
     for j in range(nv + 1):
         for i in range(nu + 1):
@@ -1852,485 +1857,689 @@ def rod(L, r, seg=12):
     return Geo().add(cyl(r, 0, L, seg), RY(pi / 2))
 
 
-def curtain(F, u_c, w, z_top, F_z, side):
-    """One velvet drape (side -1 = left, +1 = right) gathered by a tie-back."""
-    width, depth_off = 0.8, -0.2
-    zt = F_z + 1.15
-    folds = 6
+def rounded(x0, y0, z0, x1, y1, z1, k=0.35):
+    """Soft upholstered block: a 4-sided lathe with a pillowy profile."""
+    hx, hy, h = (x1 - x0) / 2, (y1 - y0) / 2, z1 - z0
+    r = hypot(hx, hy)
+    prof = [(0, 0), (r * (1 - k * 0.15), 0), (r, h * 0.25), (r, h * 0.7), (r * (1 - k * 0.2), h * 0.95),
+            (r * 0.5, h), (0, h)]
+    g = lathe(prof, 4, phase=pi / 4)
+    return Geo().add(g, Tm((x0 + x1) / 2, (y0 + y1) / 2, z0) @ Sc(hx / (r / sqrt(2)), hy / (r / sqrt(2)), 1))
 
-    def fn(s_, t_):
-        z = F_z + 0.01 + (z_top - F_z - 0.01) * t_
+
+def gilt_frame(F, u0, u1, z0, z1, w=0.035, d=0.025, off=0.0):
+    """Thin gilded moulding rectangle on a wall."""
+    I("gold", box(u0, -d - off, z0, u1, -off, z0 + w), F)
+    I("gold", box(u0, -d - off, z1 - w, u1, -off, z1), F)
+    I("gold", box(u0, -d - off, z0, u0 + w, -off, z1), F)
+    I("gold", box(u1 - w, -d - off, z0, u1, -off, z1), F)
+
+
+def in_pilaster(F, u, z0, z1, w=0.42):
+    I("paint_ivory", box(u - w / 2 - 0.05, -0.08, z0, u + w / 2 + 0.05, 0, z0 + 0.32), F)
+    I("paint_ivory", box(u - w / 2, -0.06, z0, u + w / 2, 0, z1 - 0.42), F)
+    for k in range(5):
+        fu = u - w / 2 + w * (k + 0.5) / 5
+        I("gold", box(fu - 0.012, -0.065, z0 + 0.45, fu + 0.012, -0.058, z1 - 0.55), F)
+    I("gold", box(u - w / 2 - 0.04, -0.1, z1 - 0.42, u + w / 2 + 0.04, 0, z1 - 0.36), F)
+    for k in range(3):
+        lx = u - w / 2 + w * (k + 0.5) / 3
+        I("gold", LEAF_GEO, F @ Tm(lx, -0.1, z1 - 0.22) @ RX(0.25) @ Sc(0.07, 0.035, 0.13))
+    I("gold", Geo().add(sphere(0.045, 10, 6)), F @ Tm(u - w / 2, -0.11, z1 - 0.1))
+    I("gold", Geo().add(sphere(0.045, 10, 6)), F @ Tm(u + w / 2, -0.11, z1 - 0.1))
+    I("paint_ivory", box(u - w / 2 - 0.08, -0.12, z1 - 0.08, u + w / 2 + 0.08, 0, z1), F)
+
+
+def curtain(F, u_c, w, z_top, F_z, side):
+    width, depth_off = 0.95, -0.2
+    zt = F_z + 1.2
+    folds = 7
+
+    def pos(s_, t_):
+        z = F_z + 0.005 + (z_top - F_z - 0.005) * t_
         if z >= zt:
-            k = (z - zt) / (z_top - zt)
-            sq = 0.45 + 0.55 * k ** 0.8
+            sq = 0.42 + 0.58 * ((z - zt) / (z_top - zt)) ** 0.8
         else:
-            k = (zt - z) / (zt - F_z)
-            sq = 0.45 + 0.4 * k ** 0.7
-        cx = u_c + side * (w / 2 + 0.05)
-        inner = cx - side * 0.12
+            sq = 0.42 + 0.45 * ((zt - z) / (zt - F_z)) ** 0.7
+        inner = u_c + side * (w / 2 + 0.05) - side * 0.12
         x = inner + side * width * sq * s_
-        amp = 0.05 + 0.06 * (1 - sq)
+        amp = 0.05 + 0.07 * (1 - sq)
         y = depth_off - amp * (0.5 + 0.5 * sin(2 * pi * folds * s_ + 0.7 * t_))
         return (x, y, z)
 
-    I("velvet", grid_surface(48, 40, fn), F)
-    # tie-back cord with tassel
-    cx = u_c + side * (w / 2 + 0.05) - side * 0.12 + side * 0.4 * 0.45
-    I("gold", Geo().add(torus(0.2, 0.018, 24, 8), Tm(cx, -0.28, F_z + 1.15) @ Sc(1.2, 0.6, 0.4)), F)
-    I("gold", lathe([(0, 0), (0.04, 0.02), (0.05, 0.12), (0.03, 0.2), (0, 0.22)], 12),
-      F @ Tm(cx + side * 0.15, -0.35, F_z + 0.9))
+    I("velvet", grid_surface(56, 44, pos), F)
+    # gold bullion fringe along the leading edge
+    I("fringe", grid_surface(1, 44, lambda s_, t_: (pos(0, t_)[0] + side * 0.015 * (s_ - 0.5),
+                                                     pos(0, t_)[1] - 0.012, pos(0, t_)[2])), F)
+    cx = u_c + side * (w / 2 + 0.05) - side * 0.12 + side * 0.42 * 0.55
+    I("gold", Geo().add(torus(0.22, 0.022, 24, 8), Tm(cx, -0.28, zt) @ Sc(1.2, 0.6, 0.4)), F)
+    for k in (-1, 1):
+        I("fringe", lathe([(0, 0), (0.035, 0.02), (0.05, 0.2), (0.025, 0.28), (0, 0.3)], 14),
+          F @ Tm(cx + side * 0.12 + k * 0.05, -0.36, zt - 0.38))
 
 
 def window_dressing(F, u_c, w, sill, h, F_z):
-    """Interior casing, window board, velvet drapes, pelmet and gilt rod."""
     x0, x1, z1 = u_c - w / 2, u_c + w / 2, sill + h
-    I("plaster_white", box(x0 - 0.22, -0.05, sill, x0, 0, z1 + 0.22), F)
-    I("plaster_white", box(x1, -0.05, sill, x1 + 0.22, 0, z1 + 0.22), F)
-    I("plaster_white", box(x0 - 0.22, -0.05, z1, x1 + 0.22, 0, z1 + 0.22), F)
-    I("walnut", box(x0 - 0.1, -0.12, sill - 0.04, x1 + 0.1, 0.02, sill + 0.02), F)
-    zr = z1 + 0.55
-    I("gold", Geo().add(rod(w + 2.2, 0.03), Tm(u_c - w / 2 - 1.1, -0.25, zr)), F)
+    I("paint_ivory", box(x0 - 0.26, -0.06, sill - 0.05, x0, 0, z1 + 0.26), F)
+    I("paint_ivory", box(x1, -0.06, sill - 0.05, x1 + 0.26, 0, z1 + 0.26), F)
+    I("paint_ivory", box(x0 - 0.26, -0.06, z1, x1 + 0.26, 0, z1 + 0.26), F)
+    gilt_frame(F, x0 - 0.05, x1 + 0.05, sill - 0.02, z1 + 0.05, 0.03, 0.02, 0.06)
+    I("marble", box(x0 - 0.12, -0.16, sill - 0.05, x1 + 0.12, 0.02, sill + 0.03), F)
+    zr = z1 + 0.6
+    I("gold", Geo().add(rod(w + 2.6, 0.035), Tm(u_c - w / 2 - 1.3, -0.26, zr)), F)
     for sx in (-1, 1):
-        I("gold", sphere(0.07, 14, 8), F @ Tm(u_c + sx * (w / 2 + 1.12), -0.25, zr))
+        I("gold", URN_GEO, F @ Tm(u_c + sx * (w / 2 + 1.34), -0.26, zr - 0.08) @ RY(sx * pi / 2) @ Sc(0.18))
         curtain(F, u_c, w, zr - 0.05, F_z, sx)
-    # swagged pelmet
-    I("velvet", grid_surface(60, 6, lambda s_, t_: (u_c - w / 2 - 1.0 + (w + 2.0) * s_,
-                                                   -0.3 - 0.03 * sin(2 * pi * 8 * s_),
-                                                   zr + 0.05 - 0.55 * t_ - 0.18 * t_ * sin(pi * ((s_ * 3) % 1.0)))), F)
-    I("gold", box(u_c - w / 2 - 1.02, -0.33, zr + 0.02, u_c + w / 2 + 1.02, -0.29, zr + 0.1), F)
+    # swagged pelmet with fringe and a gilt cornice board
+    def pel(s_, t_):
+        sag = 0.22 * sin(pi * ((s_ * 3) % 1.0))
+        return (u_c - w / 2 - 1.15 + (w + 2.3) * s_, -0.32 - 0.03 * sin(2 * pi * 10 * s_), zr + 0.05 - (0.5 + sag) * t_)
+    I("velvet", grid_surface(72, 8, pel), F)
+    I("fringe", grid_surface(72, 1, lambda s_, t_: (pel(s_, 1)[0], pel(s_, 1)[1] - 0.01, pel(s_, 1)[2] - 0.08 * t_)), F)
+    I("gold", box(u_c - w / 2 - 1.2, -0.36, zr + 0.02, u_c + w / 2 + 1.2, -0.28, zr + 0.2), F)
+    I("gold", box(u_c - w / 2 - 1.24, -0.4, zr + 0.18, u_c + w / 2 + 1.24, -0.28, zr + 0.24), F)
 
 
 def chandelier(x, y, z_top, z_c):
     O = Tm(x, y, 0)
-    I("gold", cyl(0.02, z_c + 0.35, z_top, 8), O)
-    I("gold", lathe([(0, z_c - 0.45), (0.06, z_c - 0.42), (0.11, z_c - 0.25), (0.08, z_c - 0.1), (0.16, z_c),
-                     (0.08, z_c + 0.08), (0.05, z_c + 0.25), (0.09, z_c + 0.32), (0, z_c + 0.4)], 24), O)
-    for tier, (R, zz, n) in enumerate(((0.62, z_c, 8), (0.36, z_c + 0.32, 6))):
-        I("gold", Geo().add(torus(R, 0.014, 48, 6), Tm(0, 0, zz - 0.05)), O)
+    I("gold", cyl(0.025, z_c + 1.1, z_top, 8), O)
+    I("gold", lathe([(0, z_top - 0.08), (0.18, z_top - 0.08), (0.1, z_top - 0.2), (0, z_top - 0.22)], 24), O)
+    I("gold", lathe([(0, z_c - 0.75), (0.05, z_c - 0.7), (0.09, z_c - 0.5), (0.07, z_c - 0.3), (0.22, z_c - 0.08),
+                     (0.24, z_c), (0.1, z_c + 0.08), (0.06, z_c + 0.4), (0.12, z_c + 0.5), (0.05, z_c + 0.62),
+                     (0.05, z_c + 0.85), (0.1, z_c + 0.95), (0.04, z_c + 1.12), (0, z_c + 1.15)], 32), O)
+    I("crystal", lathe([(0, z_c - 0.62), (0.32, z_c - 0.28), (0.36, z_c - 0.2), (0.3, z_c - 0.2), (0, z_c - 0.55)], 24), O)
+    rnd = random.Random(3)
+    for tier, (R, zz, n) in enumerate(((0.95, z_c, 12), (0.62, z_c + 0.45, 8), (0.34, z_c + 0.85, 6))):
+        I("gold", Geo().add(torus(R, 0.018, 64, 6), Tm(0, 0, zz - 0.06)), O)
+        # crystal swags between arms
         for k in range(n):
             a = 2 * pi * (k + 0.5 * tier) / n
             px, py = R * cos(a), R * sin(a)
             m = O @ Tm(px, py, zz)
-            I("gold", lathe([(0, -0.05), (0.05, -0.05), (0.035, 0.0), (0.04, 0.03), (0, 0.03)], 12), m)
-            I("candle", cyl(0.012, 0.03, 0.16, 10), m)
-            I("bulb", Geo().add(lathe([(0, 0), (0.012, 0.01), (0.018, 0.03), (0.01, 0.06), (0, 0.075)], 10)),
-              m @ Tm(0, 0, 0.16))
-            I("gold", Geo().add(rod(R, 0.008, 8), Tm(0, 0, zz - 0.05) @ RZ(a)), O)
-            # crystal drops
-            I("crystal", Geo().add(lathe([(0, 0), (0.012, 0.02), (0, 0.05)], 6)), m @ Tm(0, 0, -0.12))
-    LIGHT_JOBS.append(("Chandelier", "POINT", Tm(x, y, z_c + 0.12), 140.0, (1.0, 0.72, 0.45), 0.5, 0, False))
+            I("gold", lathe([(0, -0.07), (0.06, -0.07), (0.045, 0.0), (0.05, 0.03), (0, 0.03)], 12), m)
+            I("candle", cyl(0.014, 0.03, 0.2, 10), m)
+            I("bulb", Geo().add(lathe([(0, 0), (0.013, 0.012), (0.02, 0.035), (0.011, 0.07), (0, 0.085)], 10)),
+              m @ Tm(0, 0, 0.2))
+            I("gold", Geo().add(rod(R, 0.01, 8), Tm(0, 0, zz - 0.06) @ RZ(a)), O)
+            for j in range(5):
+                I("crystal", Geo().add(lathe([(0, 0), (0.009, 0.012), (0, 0.028)], 6)),
+                  m @ Tm(0, 0, -0.1 - 0.035 * j))
+            a2 = 2 * pi * (k + 1 + 0.5 * tier) / n
+            for j in range(1, 8):
+                t = j / 8
+                aa = a + (a2 - a) * t
+                I("crystal", Geo().add(sphere(0.011, 6, 4)),
+                  O @ Tm(R * cos(aa), R * sin(aa), zz - 0.1 - 0.16 * sin(pi * t)))
+    LIGHT_JOBS.append(("Chandelier", "POINT", Tm(x, y, z_c + 0.25), 260.0, (1.0, 0.72, 0.45), 0.7, 0, False))
 
 
 def bookcase(F, u0, u1, F_z, rnd):
-    h, d = 2.75, 0.46
-    I("walnut", box(u0, -d, F_z, u0 + 0.05, 0, F_z + h), F)
-    I("walnut", box(u1 - 0.05, -d, F_z, u1, 0, F_z + h), F)
-    I("walnut", box(u0, -0.02, F_z, u1, 0, F_z + h), F)
-    I("walnut", box(u0 - 0.06, -d - 0.06, F_z + h, u1 + 0.06, 0, F_z + h + 0.12), F)
-    I("walnut", box(u0 - 0.03, -d - 0.03, F_z, u1 + 0.03, 0, F_z + 0.12), F)
-    shelves = [F_z + 0.12 + 0.5 * k for k in range(6)]
+    h, d = 3.1, 0.48
+    I("mahogany", box(u0, -d, F_z, u1, 0, F_z + 0.75), F)
+    for k in range(int((u1 - u0) / 0.75)):
+        p = u0 + 0.06 + k * 0.75
+        I("mahogany", box(p + 0.05, -d - 0.02, F_z + 0.15, p + 0.66, -d, F_z + 0.68), F)
+        I("gold", sphere(0.02, 8, 6), F @ Tm(p + 0.36, -d - 0.04, F_z + 0.55))
+    I("mahogany", box(u0 - 0.05, -d - 0.05, F_z + 0.75, u1 + 0.05, 0, F_z + 0.81), F)
+    I("mahogany", box(u0, -d + 0.08, F_z + 0.81, u0 + 0.06, 0, F_z + h), F)
+    I("mahogany", box(u1 - 0.06, -d + 0.08, F_z + 0.81, u1, 0, F_z + h), F)
+    I("mahogany", box(u0, -0.02, F_z, u1, 0, F_z + h), F)
+    I("mahogany", box(u0 - 0.1, -d - 0.02, F_z + h, u1 + 0.1, 0, F_z + h + 0.12), F)
+    I("mahogany", box(u0 - 0.16, -d - 0.08, F_z + h + 0.12, u1 + 0.16, 0, F_z + h + 0.22), F)
+    I("gold", box(u0 - 0.1, -d - 0.025, F_z + h + 0.02, u1 + 0.1, -d - 0.015, F_z + h + 0.05), F)
+    I("gold", URN_GEO, F @ Tm((u0 + u1) / 2, -d / 2, F_z + h + 0.22) @ Sc(0.55))
+    for k in range(1, 3):
+        uu = u0 + (u1 - u0) * k / 3
+        I("mahogany", box(uu - 0.04, -d + 0.06, F_z + 0.81, uu + 0.04, 0, F_z + h), F)
+        I("gold", box(uu - 0.012, -d + 0.05, F_z + 0.9, uu + 0.012, -d + 0.06, F_z + h - 0.1), F)
+    shelves = [F_z + 0.81 + 0.47 * k for k in range(5)]
     for zs in shelves:
-        I("walnut", box(u0, -d, zs, u1, 0, zs + 0.03), F)
-    I("walnut", box((u0 + u1) / 2 - 0.03, -d, F_z, (u0 + u1) / 2 + 0.03, 0, F_z + h), F)
+        I("mahogany", box(u0, -d + 0.08, zs, u1, 0, zs + 0.03), F)
     for zs in shelves[:-1]:
-        u = u0 + 0.07
+        u = u0 + 0.08
         while u < u1 - 0.12:
-            if abs(u - (u0 + u1) / 2) < 0.06:
-                u += 0.08
+            if any(abs(u - (u0 + (u1 - u0) * k / 3)) < 0.06 for k in (1, 2)):
+                u += 0.1
                 continue
-            bw = rnd.uniform(0.025, 0.055)
-            bh = rnd.uniform(0.26, 0.42)
-            bd = rnd.uniform(0.2, 0.3)
-            tilt = rnd.random() < 0.06
+            bw = rnd.uniform(0.03, 0.06)
+            bh = rnd.uniform(0.28, 0.4)
+            bd = rnd.uniform(0.22, 0.3)
             mat = rnd.choice(("book_red", "book_green", "book_navy", "book_tan", "book_red", "book_navy"))
             g = box(-bw / 2, -bd, 0, bw / 2, -0.02, bh)
-            m = Tm(u + bw / 2, -0.03, zs + 0.03) @ (RY(0.25) if tilt else Matrix())
+            m = Tm(u + bw / 2, -0.06, zs + 0.03)
             I(mat, g, F @ m)
-            for zb in (0.04, bh - 0.06):
-                I("gold", box(-bw / 2 - 0.001, -bd - 0.002, zb, bw / 2 + 0.001, -bd + 0.003, zb + 0.012), F @ m)
-            u += bw + 0.004 + (0.06 if tilt else 0)
+            for zb in (0.035, 0.07, bh - 0.09, bh - 0.05):
+                I("gold", box(-bw / 2 - 0.001, -bd - 0.002, zb, bw / 2 + 0.001, -bd + 0.003, zb + 0.008), F @ m)
+            u += bw + 0.003
 
 
-def picture(F, u, zc, w, h, key, mat="painting"):
-    I("gold", box(u - w / 2 - 0.12, -0.08, zc - h / 2 - 0.12, u + w / 2 + 0.12, 0, zc + h / 2 + 0.12), F)
-    I("gold", box(u - w / 2 - 0.05, -0.1, zc - h / 2 - 0.05, u + w / 2 + 0.05, -0.08, zc + h / 2 + 0.05), F)
-    I(mat, box(u - w / 2, -0.11, zc - h / 2, u + w / 2, -0.1, zc + h / 2), F, key=key,
-      origin=tuple(F @ Vector((u, -0.11, zc))))
-    I("gold", sphere(0.04, 10, 6), F @ Tm(u, -0.05, zc + h / 2 + 0.6))
-    I("gold", box(u - 0.006, -0.03, zc + h / 2 + 0.12, u + 0.006, -0.02, zc + h / 2 + 0.6), F)
+def picture(F, u, zc, w, h, key, mat="painting", crest=True):
+    b = 0.16
+    I("gold", box(u - w / 2 - b, -0.1, zc - h / 2 - b, u + w / 2 + b, 0, zc + h / 2 + b), F)
+    I("gold", box(u - w / 2 - 0.05, -0.13, zc - h / 2 - 0.05, u + w / 2 + 0.05, -0.1, zc + h / 2 + 0.05), F)
+    for (cu, cz) in ((u - w / 2 - b * 0.5, zc - h / 2 - b * 0.5), (u + w / 2 + b * 0.5, zc - h / 2 - b * 0.5),
+                     (u - w / 2 - b * 0.5, zc + h / 2 + b * 0.5), (u + w / 2 + b * 0.5, zc + h / 2 + b * 0.5)):
+        I("gold", Geo().add(sphere(0.07, 12, 8), Sc(1, 0.5, 1)), F @ Tm(cu, -0.11, cz))
+    I(mat, box(u - w / 2, -0.14, zc - h / 2, u + w / 2, -0.13, zc + h / 2), F, key=key,
+      origin=tuple(F @ Vector((u, -0.14, zc))))
+    if crest:
+        I("gold", prism([(u - 0.45, zc + h / 2 + b), (u + 0.45, zc + h / 2 + b), (u, zc + h / 2 + b + 0.35)], -0.12, 0), F)
+        I("gold", Geo().add(lathe([(0, 0), (0.13, 0), (0.14, 0.02), (0, 0.04)], 24), RX(pi / 2)),
+          F @ Tm(u, -0.12, zc + h / 2 + b + 0.12))
+
+
+def great_seal(F, u, zc):
+    """Carved and gilded Great Seal of RandBosara: sunburst, star ring, laurel wreath and name ribbon."""
+    O = F @ Tm(u, 0, zc)
+    R = 0.72
+    I("gold", lathe([(0, 0), (R, 0), (R + 0.03, 0.03), (R, 0.07), (R - 0.07, 0.07), (R - 0.09, 0.045), (0.5, 0.045),
+                     (0.47, 0.065), (0.44, 0.065), (0.42, 0.04), (0, 0.04)], 96), O @ RX(pi / 2))
+    I("velvet", Geo().add(cyl(0.415, 0.0, 0.05, 64)), O @ RX(pi / 2))
+    for k in range(32):
+        a = 2 * pi * k / 32
+        L = 0.24 if k % 2 == 0 else 0.15
+        I("gold", box(-L / 2, -0.012, -0.014, L / 2, 0.012, 0.014), O @ Tm(0, -0.07, 0) @ RY(-a) @ Tm(0.13 + L / 2, 0, 0))
+    I("gold", Geo().add(lathe([(0, 0), (0.12, 0), (0.12, 0.02), (0.08, 0.05), (0, 0.06)], 48), RX(pi / 2)), O @ Tm(0, -0.06, 0))
+    for k in range(13):
+        a = pi / 2 + 2 * pi * k / 13
+        I("gold", lathe([(0, 0), (0.028, 0), (0, 0.025)], 5, phase=pi / 2), O @ Tm(0.585 * cos(a), -0.075, 0.585 * sin(a)) @ RX(pi / 2))
+    for side in (-1, 1):
+        for i in range(22):
+            t = i / 21
+            a = radians(270 + side * (8 + 150 * t))
+            px, pz = 0.86 * cos(a), 0.86 * sin(a)
+            tang = a + side * pi / 2
+            for off in (-1, 1):
+                I("gold", LEAF_GEO, O @ Tm(px, -0.05, pz) @ RY(-(tang + off * 0.5)) @ Sc(0.075, 0.02, 0.028))
+            I("gold", sphere(0.018, 8, 6), O @ Tm(0.86 * cos(a + side * 0.05), -0.05, 0.86 * sin(a + side * 0.05)))
+    # name ribbon
+    rb = F @ Tm(u, 0, zc - 1.05)
+    I("gold", prism([(-0.75, -0.09), (-0.62, 0.0), (-0.75, 0.09), (0.75, 0.09), (0.62, 0.0), (0.75, -0.09)][::-1], -0.04, 0), rb)
+    I("gold", prism([(-0.6, -0.1), (0.6, -0.1), (0.6, 0.1), (-0.6, 0.1)], -0.05, 0), rb)
+    TEXT_JOBS.append(("Seal_Name", "RANDBOSARA", 0.12, rb @ Tm(0, -0.052, 0) @ RX(pi / 2), "ink_dark", 0.004, 1.25,
+                      "serif", 1.0, "CENTER"))
 
 
 def fireplace(F, u, F_z):
-    I("marble", box(u - 1.25, -0.65, F_z, u + 1.25, 0, F_z + 0.05), F)
-    I("marble", box(u - 1.1, -0.34, F_z, u - 0.72, 0, F_z + 1.12), F)
-    I("marble", box(u + 0.72, -0.34, F_z, u + 1.1, 0, F_z + 1.12), F)
-    I("marble", box(u - 1.1, -0.34, F_z + 0.86, u + 1.1, 0, F_z + 1.12), F)
-    I("marble", box(u - 1.3, -0.44, F_z + 1.12, u + 1.3, 0, F_z + 1.2), F)
+    I("marble", box(u - 1.6, -0.8, F_z, u + 1.6, 0, F_z + 0.06), F)
     for sx in (-1, 1):
-        I("marble", box(u + sx * 0.91 - 0.13, -0.4, F_z + 0.05, u + sx * 0.91 + 0.13, -0.33, F_z + 1.06), F)
-    I("marble", box(u - 0.35, -0.36, F_z + 0.9, u + 0.35, -0.33, F_z + 1.08), F)
-    I("soot", box(u - 0.72, -0.34, F_z, u + 0.72, 0.0, F_z + 0.86), F)
-    I("soot", box(u - 0.72, -0.34, F_z + 0.86, u + 0.72, 0.35, F_z + 0.87), F)
-    # iron grate, logs and fire
-    I("iron", box(u - 0.4, -0.3, F_z + 0.05, u + 0.4, -0.06, F_z + 0.12), F)
-    for k, (dx, a) in enumerate(((-0.12, 0.25), (0.1, -0.2), (0.0, 0.05))):
-        I("bark", Geo().add(rod(0.62, 0.055, 10), Tm(-0.31, 0, 0)), F @ Tm(u + dx, -0.18 + 0.02 * k, F_z + 0.18 + 0.06 * k) @ RZ(a))
-    I("fire", noisy(Geo().add(sphere(0.22, 16, 10), Sc(1.3, 0.5, 1.1)), 0.06, 6.0, 3.0), F @ Tm(u, -0.17, F_z + 0.4))
-    LIGHT_JOBS.append(("Hearth", "POINT", F @ Tm(u, -0.45, F_z + 0.45), 18.0, (1.0, 0.45, 0.15), 0.25, 0, False))
-    # mirror
-    I("gold", box(u - 0.85, -0.07, F_z + 1.35, u + 0.85, 0, F_z + 3.35), F)
-    I("mirror", box(u - 0.7, -0.085, F_z + 1.5, u + 0.7, -0.07, F_z + 3.2), F)
-    I("gold", URN_GEO, F @ Tm(u, -0.04, F_z + 3.35) @ Sc(0.35))
-    # mantel clock and candlesticks
-    I("marble", box(u - 0.2, -0.32, F_z + 1.2, u + 0.2, -0.12, F_z + 1.55), F)
-    I("gold", Geo().add(cyl(0.11, 0, 0.012, 32), RX(pi / 2)), F @ Tm(u, -0.32, F_z + 1.4))
-    I("paper", Geo().add(cyl(0.09, 0, 0.014, 32), RX(pi / 2)), F @ Tm(u, -0.326, F_z + 1.4))
+        I("marble", box(u + sx * 1.22 - 0.28, -0.42, F_z, u + sx * 1.22 + 0.28, 0, F_z + 1.35), F)
+        I("marble", box(u + sx * 1.22 - 0.34, -0.48, F_z, u + sx * 1.22 + 0.34, 0, F_z + 0.2), F)
+        # engaged Ionic-style columns
+        I("marble", lathe([(0, 0), (0.12, 0), (0.12, 0.05), (0.1, 0.08), (0.09, 1.0), (0.11, 1.03), (0.13, 1.08),
+                           (0, 1.1)], 32, flutes=16, flute_depth=0.0), F @ Tm(u + sx * 1.22, -0.46, F_z + 0.2))
+        I("gold", Geo().add(torus(0.1, 0.015, 24, 6)), F @ Tm(u + sx * 1.22, -0.46, F_z + 1.22))
+    I("marble", box(u - 1.5, -0.44, F_z + 1.0, u + 1.5, 0, F_z + 1.35), F)
+    I("gold", box(u - 1.5, -0.445, F_z + 1.12, u + 1.5, -0.44, F_z + 1.2), F)
+    I("marble", box(u - 1.6, -0.56, F_z + 1.35, u + 1.6, 0, F_z + 1.46), F)
+    I("gold", Geo().add(lathe([(0, 0), (0.16, 0), (0.17, 0.02), (0, 0.04)], 32), RX(pi / 2)), F @ Tm(u, -0.445, F_z + 1.17))
+    I("soot", box(u - 0.92, -0.42, F_z, u + 0.92, 0.0, F_z + 1.0), F)
+    I("soot", box(u - 0.92, -0.42, F_z + 1.0, u + 0.92, 0.35, F_z + 1.01), F)
+    I("gold", box(u - 0.85, -0.42, F_z + 0.06, u + 0.85, -0.38, F_z + 0.2), F)
+    for k in range(9):
+        I("gold", cyl(0.012, F_z + 0.2, F_z + 0.42, 8), F @ Tm(u - 0.8 + 0.2 * k, -0.4, 0))
+    for k, (dx, a) in enumerate(((-0.14, 0.25), (0.12, -0.2), (0.0, 0.05))):
+        I("bark", Geo().add(rod(0.72, 0.06, 10), Tm(-0.36, 0, 0)), F @ Tm(u + dx, -0.2 + 0.02 * k, F_z + 0.2 + 0.07 * k) @ RZ(a))
+    I("fire", noisy(Geo().add(sphere(0.26, 16, 10), Sc(1.4, 0.5, 1.15)), 0.07, 6.0, 3.0), F @ Tm(u, -0.19, F_z + 0.46))
+    LIGHT_JOBS.append(("Hearth", "POINT", F @ Tm(u, -0.6, F_z + 0.5), 22.0, (1.0, 0.45, 0.15), 0.3, 0, False))
+    # overmantel mirror in a carved gilt frame
+    I("gold", box(u - 1.25, -0.09, F_z + 1.6, u + 1.25, 0, F_z + 4.3), F)
+    I("mirror", box(u - 1.05, -0.105, F_z + 1.78, u + 1.05, -0.09, F_z + 4.1), F)
+    I("gold", prism([(u - 0.9, F_z + 4.3), (u + 0.9, F_z + 4.3)] + arc(u, F_z + 3.6, 1.0, radians(45), radians(135), 12)[::-1][1:-1],
+                    -0.12, 0), F)
+    I("gold", URN_GEO, F @ Tm(u, -0.06, F_z + 4.62) @ Sc(0.5))
+    # gilt mantel clock flanked by candelabra
+    I("marble", box(u - 0.28, -0.42, F_z + 1.46, u + 0.28, -0.16, F_z + 1.56), F)
+    I("gold", lathe([(0, 0), (0.2, 0), (0.2, 0.06), (0.14, 0.1), (0.16, 0.45), (0.12, 0.5), (0.04, 0.6), (0, 0.62)],
+                    4, phase=pi / 4), F @ Tm(u, -0.29, F_z + 1.56) @ Sc(1, 0.6, 1))
+    I("paper", Geo().add(cyl(0.085, 0, 0.012, 32), RX(pi / 2)), F @ Tm(u, -0.4, F_z + 1.85))
+    I("gold", Geo().add(torus(0.09, 0.012, 32, 6), RX(pi / 2)), F @ Tm(u, -0.405, F_z + 1.85))
     for sx in (-1, 1):
-        m = F @ Tm(u + sx * 0.85, -0.25, F_z + 1.2)
-        I("gold", lathe([(0, 0), (0.07, 0), (0.06, 0.03), (0.02, 0.06), (0.018, 0.3), (0.04, 0.33), (0.02, 0.35),
-                         (0, 0.35)], 16), m)
-        I("candle", cyl(0.012, 0.35, 0.5, 10), m)
+        m = F @ Tm(u + sx * 1.2, -0.3, F_z + 1.46)
+        I("gold", lathe([(0, 0), (0.09, 0), (0.08, 0.04), (0.025, 0.08), (0.022, 0.45), (0.05, 0.48), (0, 0.5)], 16), m)
+        for k in range(3):
+            a = pi / 2 + (k - 1) * 0.7
+            p = Tm(0.16 * cos(a) * (k != 1), 0.0, 0.55 + 0.08 * (k == 1))
+            I("gold", lathe([(0, 0), (0.03, 0), (0.02, 0.03), (0, 0.03)], 10), m @ p)
+            I("candle", cyl(0.012, 0.03, 0.2, 10), m @ p)
+            I("bulb", Geo().add(lathe([(0, 0), (0.008, 0.01), (0.012, 0.025), (0, 0.05)], 8)), m @ p @ Tm(0, 0, 0.2))
 
 
-def globe(x, y, F_z):
-    O = Tm(x, y, F_z)
+def grand_doors(F, u, F_z, w=1.7, h=3.5):
+    I("paint_ivory", box(u - w / 2 - 0.3, -0.08, F_z, u - w / 2, 0, F_z + h + 0.3), F)
+    I("paint_ivory", box(u + w / 2, -0.08, F_z, u + w / 2 + 0.3, 0, F_z + h + 0.3), F)
+    I("paint_ivory", box(u - w / 2 - 0.3, -0.08, F_z + h, u + w / 2 + 0.3, 0, F_z + h + 0.3), F)
+    gilt_frame(F, u - w / 2 - 0.05, u + w / 2 + 0.05, F_z, F_z + h + 0.05, 0.03, 0.02, 0.08)
+    I("paint_ivory", box(u - w / 2 - 0.45, -0.3, F_z + h + 0.3, u + w / 2 + 0.45, 0, F_z + h + 0.55), F)
+    I("paint_ivory", prism([(u - w / 2 - 0.45, F_z + h + 0.55), (u + w / 2 + 0.45, F_z + h + 0.55),
+                            (u, F_z + h + 1.15)], -0.28, 0), F)
+    I("gold", Geo().add(lathe([(0, 0), (0.18, 0), (0.19, 0.02), (0, 0.04)], 32), RX(pi / 2)),
+      F @ Tm(u, -0.29, F_z + h + 0.8))
+    for side in (-1, 1):
+        a, b = (u - w / 2, u - 0.005) if side < 0 else (u + 0.005, u + w / 2)
+        I("mahogany", box(a, -0.06, F_z, b, 0, F_z + h), F)
+        for (z0, z1) in ((F_z + 0.25, F_z + 1.2), (F_z + 1.45, F_z + h - 0.25)):
+            I("mahogany", box(a + 0.14, -0.08, z0, b - 0.14, -0.06, z1), F)
+            gilt_frame(F, a + 0.12, b - 0.12, z0 - 0.02, z1 + 0.02, 0.018, 0.012, 0.075)
+        I("gold", lathe([(0, 0), (0.035, 0), (0.035, 0.02), (0.012, 0.05), (0.03, 0.09), (0, 0.11)], 16),
+          F @ Tm(u + side * 0.12, -0.08, F_z + 1.1) @ RX(-pi / 2))
+
+
+def boiserie(F, ua, ub, F_z, panels):
+    """Ivory/gilt wainscot all along the wall + gilt-framed silk panels in given intervals."""
+    I("paint_ivory", box(ua, -0.035, F_z, ub, 0, F_z + 0.95), F)
+    I("paint_ivory", box(ua, -0.05, F_z, ub, 0, F_z + 0.22), F)
+    I("gold", box(ua, -0.052, F_z + 0.2, ub, -0.045, F_z + 0.225), F)
+    I("paint_ivory", box(ua, -0.065, F_z + 0.9, ub, 0, F_z + 0.99), F)
+    I("gold", box(ua, -0.068, F_z + 0.93, ub, -0.06, F_z + 0.955), F)
+    n = max(1, int((ub - ua) / 1.1))
+    for k in range(n):
+        p = ua + (ub - ua) * k / n
+        q = ua + (ub - ua) * (k + 1) / n
+        gilt_frame(F, p + 0.1, q - 0.1, F_z + 0.32, F_z + 0.8, 0.02, 0.01, 0.035)
+    I("paint_ivory", box(ua, -0.05, F_z + 4.55, ub, 0, F_z + 4.68), F)
+    I("gold", box(ua, -0.055, F_z + 4.6, ub, -0.05, F_z + 4.625), F)
+    for (a, b) in panels:
+        gilt_frame(F, a, b, F_z + 1.25, F_z + 4.3, 0.045, 0.03)
+        gilt_frame(F, a + 0.1, b - 0.1, F_z + 1.35, F_z + 4.2, 0.015, 0.012)
+
+
+# ----------------------------------------------------------------- furniture
+def cabriole(m, h, mat="gold", r=0.035):
+    I(mat, lathe([(0, 0), (r * 1.4, 0), (r * 1.5, 0.03), (r * 0.7, 0.08), (r * 0.8, h * 0.4), (r * 1.2, h * 0.75),
+                  (r * 1.4, h * 0.95), (r * 1.2, h), (0, h)], 12), m)
+
+
+def president_chair(m):
+    """High-back button-tufted leather armchair with a carved gilt frame (faces local +Y)."""
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cabriole(m @ Tm(sx * 0.3, sy * 0.27, 0), 0.42, "mahogany", 0.04)
+    I("mahogany", box(-0.36, -0.33, 0.42, 0.36, 0.33, 0.5), m)
+    I("gold", box(-0.365, 0.329, 0.43, 0.365, 0.336, 0.49), m)
+    I("leather_tufted", rounded(-0.33, -0.3, 0.5, 0.33, 0.31, 0.62), m, key="chair_seat",
+      origin=tuple(m @ Vector((0, 0, 0.5))))
+    # tall back
+    I("mahogany", box(-0.37, -0.4, 0.5, 0.37, -0.31, 1.48), m)
+    I("leather_tufted", rounded(-0.31, -0.33, 0.6, 0.31, -0.27, 1.38, 0.2), m,
+      key="chair_back", origin=tuple(m @ Vector((0, -0.3, 1.0))))
+    I("gold", prism(arc(0, 1.38, 0.38, 0.15, pi - 0.15, 16), -0.42, -0.3), m)
+    I("gold", Geo().add(lathe([(0, 0), (0.07, 0), (0.08, 0.02), (0, 0.04)], 24), RX(pi / 2)), m @ Tm(0, -0.425, 1.55))
+    for sx in (-1, 1):
+        I("mahogany", box(sx * 0.37 - 0.045, -0.33, 0.5, sx * 0.37 + 0.045, 0.3, 0.76), m)
+        I("leather_tufted", rounded(sx * 0.37 - 0.05, -0.3, 0.76, sx * 0.37 + 0.05, 0.22, 0.8), m)
+        I("mahogany", Geo().add(rod(0.12, 0.05, 16), RZ(0)), m @ Tm(sx * 0.37, 0.24, 0.78) @ RZ(pi / 2) @ Tm(0, 0, 0))
+        I("gold", Geo().add(sphere(0.045, 12, 8)), m @ Tm(sx * 0.37, 0.33, 0.78))
+
+
+def visitor_chair(m):
+    """Louis XVI fauteuil: gilt frame, royal-blue silk seat and medallion back."""
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            I("gold", lathe([(0, 0), (0.022, 0), (0.03, 0.05), (0.022, 0.1)] +
+                            [(0.03 - 0.012 * t, 0.1 + 0.3 * t, 1) for t in (0.2, 0.5, 0.8, 1.0)] + [(0, 0.42)], 16,
+                            flutes=8, flute_depth=0.15), m @ Tm(sx * 0.26, sy * 0.24, 0))
+    I("gold", box(-0.3, -0.28, 0.4, 0.3, 0.28, 0.46), m)
+    I("silk_seat", rounded(-0.28, -0.26, 0.46, 0.28, 0.27, 0.54), m)
+    for sx in (-1, 1):
+        I("gold", cyl(0.025, 0.46, 0.98, 12), m @ Tm(sx * 0.26, -0.26, 0))
+        I("gold", box(sx * 0.3 - 0.025, -0.26, 0.66, sx * 0.3 + 0.025, 0.2, 0.7), m)
+        I("gold", cyl(0.02, 0.46, 0.66, 10), m @ Tm(sx * 0.3, 0.18, 0))
+    back = Tm(0, -0.26, 0.78) @ RX(pi / 2) @ Sc(0.25, 0.27, 1)
+    I("gold", Geo().add(torus(1.0, 0.09, 40, 8), back), m)
+    I("silk_seat", Geo().add(cyl(0.97, -0.03, 0.03, 40), back), m)
+    I("gold", Geo().add(LEAF_GEO, Tm(0, -0.27, 1.08) @ Sc(0.08, 0.03, 0.05)), m)
+
+
+def sofa(m, L=2.1):
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cabriole(m @ Tm(sx * (L / 2 - 0.08), sy * 0.33, 0), 0.38)
+    I("gold", box(-L / 2, -0.4, 0.36, L / 2, 0.4, 0.44), m)
+    I("velvet", rounded(-L / 2 + 0.12, -0.36, 0.44, L / 2 - 0.12, 0.38, 0.58), m)
+    for k in (-1, 1):
+        I("velvet", rounded(k * L / 4 - L / 4 + 0.02, -0.34, 0.56, k * L / 4 + L / 4 - 0.02, 0.36, 0.64), m)
+    I("velvet", rounded(-L / 2 + 0.05, -0.42, 0.44, L / 2 - 0.05, -0.24, 1.0), m)
+    I("gold", prism([(-L / 2, 0.98), (L / 2, 0.98), (L / 2, 1.03), (0, 1.13), (-L / 2, 1.03)], -0.44, -0.4), m)
+    for sx in (-1, 1):
+        I("velvet", Geo().add(rod(0.8, 0.13, 20), RZ(pi / 2)), m @ Tm(sx * (L / 2 - 0.1), 0.4, 0.66) @ RZ(pi))
+        I("gold", Geo().add(lathe([(0, 0), (0.13, 0), (0.14, 0.02), (0, 0.03)], 20), RX(pi / 2)),
+          m @ Tm(sx * (L / 2 - 0.1), 0.405, 0.66))
+    for sx in (-1, 0, 1):
+        I("fringe", Geo().add(sphere(0.06, 10, 6)), m @ Tm(sx * 0.6, -0.1, 0.62))
+
+
+def coffee_table(m):
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cabriole(m @ Tm(sx * 0.5, sy * 0.28, 0), 0.42)
+    I("gold", box(-0.56, -0.34, 0.36, 0.56, 0.34, 0.44), m)
+    I("marble", box(-0.62, -0.4, 0.44, 0.62, 0.4, 0.48), m)
+    I("gold", box(-0.18, -0.1, 0.48, 0.18, 0.1, 0.5), m)
+    for k, mat in enumerate(("book_red", "book_navy")):
+        I(mat, box(-0.16, -0.11, 0.5 + 0.035 * k, 0.16, 0.11, 0.53 + 0.035 * k), m @ RZ(0.12 * k))
+    I("crystal", lathe([(0, 0), (0.12, 0), (0.15, 0.02), (0.1, 0.04), (0.05, 0.12), (0.12, 0.25), (0.13, 0.27),
+                        (0.11, 0.27), (0, 0.08)], 24), m @ Tm(0.36, 0.08, 0.48))
+
+
+def pedestal_urn(x, y):
+    m = Tm(x, y, FLOOR_Z)
+    I("marble", box(-0.24, -0.24, 0, 0.24, 0.24, 0.12), m)
+    I("marble", lathe([(0, 0), (0.17, 0), (0.15, 0.06), (0.12, 0.2), (0.12, 0.95), (0.15, 1.02), (0.2, 1.06),
+                       (0, 1.08)], 4, phase=pi / 4), m @ Tm(0, 0, 0.12))
+    I("gold", box(-0.15, -0.15, 1.2, 0.15, 0.15, 1.23), m)
+    I("marble", URN_GEO, m @ Tm(0, 0, 1.23) @ Sc(0.75))
+    I("gold", Geo().add(torus(0.22, 0.015, 24, 6)), m @ Tm(0, 0, 1.23 + 0.55 * 0.75))
+
+
+def globe(x, y):
+    O = Tm(x, y, FLOOR_Z)
     for k in range(3):
         a = 2 * pi * k / 3
-        I("walnut", Geo().add(rod(0.66, 0.018, 8), RZ(a) @ RY(1.25)), O @ Tm(0, 0, 0.62))
-    I("walnut", lathe([(0, 0.5), (0.1, 0.5), (0.12, 0.56), (0.06, 0.62), (0, 0.62)], 16), O)
-    I("walnut", Geo().add(torus(0.3, 0.025, 48, 8), Tm(0, 0, 0.98)), O)
-    I("gold", Geo().add(torus(0.27, 0.008, 48, 6), RX(pi / 2) @ RZ(0)), O @ Tm(0, 0, 0.98) @ RZ(0.6))
-    I("globe", sphere(0.25, 40, 24), O @ Tm(0, 0, 0.98) @ RY(0.41), key="globe", origin=(x, y, F_z + 0.98))
+        I("mahogany", Geo().add(rod(0.7, 0.022, 8), RZ(a) @ RY(1.2)), O @ Tm(0, 0, 0.66))
+        I("gold", sphere(0.03, 8, 6), O @ Tm(0.25 * cos(a), 0.25 * sin(a), 0.03))
+    I("mahogany", lathe([(0, 0.52), (0.12, 0.52), (0.14, 0.58), (0.07, 0.66), (0, 0.66)], 16), O)
+    I("mahogany", Geo().add(torus(0.36, 0.035, 48, 8), Tm(0, 0, 1.06)), O)
+    I("gold", Geo().add(torus(0.33, 0.01, 48, 6), RX(pi / 2)), O @ Tm(0, 0, 1.06) @ RZ(0.6))
+    I("globe", sphere(0.3, 48, 28), O @ Tm(0, 0, 1.06) @ RY(0.41), key="globe", origin=(x, y, FLOOR_Z + 1.06))
 
 
-def flag_stand(x, y, F_z):
-    O = Tm(x, y, F_z)
-    I("walnut", lathe([(0, 0), (0.18, 0), (0.18, 0.05), (0.08, 0.12), (0.04, 0.2), (0, 0.2)], 16), O)
-    I("walnut", cyl(0.02, 0.2, 2.45, 10), O)
-    I("gold", lathe([(0, 0), (0.035, 0), (0.05, 0.05), (0.02, 0.1), (0.03, 0.18), (0, 0.28)], 12), O @ Tm(0, 0, 2.45))
+def flag_on_pole(x, y, key, mat, lean=0.0):
+    O = Tm(x, y, FLOOR_Z)
+    I("gold", lathe([(0, 0), (0.22, 0), (0.22, 0.05), (0.12, 0.1), (0.06, 0.22), (0, 0.22)], 24), O)
+    I("mahogany", cyl(0.022, 0.2, 2.75, 12), O)
+    for z in (0.9, 1.8):
+        I("gold", cyl(0.026, z, z + 0.05, 12), O)
+    I("gold", lathe([(0, 0), (0.04, 0), (0.05, 0.05), (0.025, 0.09), (0.06, 0.14), (0.045, 0.22), (0.01, 0.38),
+                     (0, 0.4)], 4, phase=pi / 4), O @ Tm(0, 0, 2.75))
 
     def fn(s_, t_):
-        z = 2.4 - 1.25 * t_
-        w = 0.85 * s_
-        drape = 1 - t_ * 0.35
-        return (0.06 * sin(2 * pi * 3 * s_ + t_) * t_ + 0.03, 0.03 + w * drape, z - 0.25 * t_ * s_)
-    g = grid_surface(30, 24, fn)
-    ob_key = "Flag"
-    I("flag", g, O, key=ob_key, origin=(x, y, F_z))
+        z = 2.68 - 1.45 * t_
+        w = 0.95 * s_
+        drape = 1 - 0.4 * t_ * t_
+        return (0.07 * sin(2 * pi * 3.2 * s_ + 1.4 * t_) * (0.3 + t_) + 0.03, 0.03 + w * drape, z - 0.3 * t_ * s_ * s_)
+    I(mat, grid_surface(36, 30, fn), O @ RZ(lean), key=key, origin=(x, y, FLOOR_Z))
+    I("fringe", grid_surface(36, 1, lambda s_, t_: (fn(s_, 1)[0], fn(s_, 1)[1], fn(s_, 1)[2] - 0.07 * t_)), O @ RZ(lean))
+    I("fringe", lathe([(0, 0), (0.03, 0.02), (0.04, 0.16), (0.02, 0.2), (0, 0.22)], 12), O @ Tm(0.04, 0.05, 2.0))
 
 
-def desk_items(D):
-    T0 = DESK_TOP
+def presidential_desk(D):
+    """Mahogany partners' desk with ormolu mounts and a tooled-leather top. u: along, v: toward visitors."""
+    H = DESK_H
+    L, W = 1.2, 0.6
+    # top
+    I("mahogany", box(-L, -W, H - 0.045, L, W, H), D)
+    I("mahogany", box(-L - 0.025, -W - 0.025, H - 0.06, L + 0.025, W + 0.025, H - 0.035), D)
+    I("gold", box(-L - 0.03, -W - 0.03, H - 0.052, L + 0.03, W + 0.03, H - 0.044), D)
+    I("leather_green", box(-L + 0.1, -W + 0.1, H - 0.002, L - 0.1, W - 0.1, H + 0.001), D, key="desk_leather",
+      origin=tuple(D @ Vector((0, 0, H))))
+    gilt_lines = ((-L + 0.12, -W + 0.12, L - 0.12, -W + 0.125), (-L + 0.12, W - 0.125, L - 0.12, W - 0.12),
+                  (-L + 0.12, -W + 0.12, -L + 0.125, W - 0.12), (L - 0.125, -W + 0.12, L - 0.12, W - 0.12))
+    for (a, b, c, d) in gilt_lines:
+        I("gold", box(a, b, H + 0.0005, c, d, H + 0.0015), D)
+    # pedestals with drawers on both faces
+    for sx in (-1, 1):
+        p0, p1 = sorted((sx * 0.42, sx * (L - 0.04)))
+        I("mahogany", box(p0, -W + 0.04, 0.12, p1, W - 0.04, H - 0.06), D)
+        I("mahogany", box(p0 - 0.03, -W + 0.01, 0.06, p1 + 0.03, W - 0.01, 0.14), D)
+        for vv, sv in ((-W + 0.04, -1), (W - 0.04, 1)):
+            for k in range(3):
+                z0 = 0.18 + k * 0.17
+                I("mahogany", box(p0 + 0.04, vv + sv * 0.012 - 0.006, z0, p1 - 0.04, vv + sv * 0.012 + 0.006, z0 + 0.14), D)
+                gilt_frame(D @ Tm(0, vv + sv * 0.02, 0) @ (RZ(pi) if sv > 0 else Matrix()), *(
+                    sorted((-(p0 + 0.06), -(p1 - 0.06))) if sv > 0 else (p0 + 0.06, p1 - 0.06)),
+                    z0 + 0.02, z0 + 0.12, 0.008, 0.005)
+                cxp = (p0 + p1) / 2
+                I("gold", Geo().add(torus(0.035, 0.006, 16, 6), RX(pi / 2)), D @ Tm(cxp, vv + sv * 0.03, z0 + 0.07))
+                I("gold", box(cxp - 0.04, vv + sv * 0.02 - 0.003, z0 + 0.085, cxp + 0.04, vv + sv * 0.02 + 0.003, z0 + 0.11), D)
+            # corner ormolu: fluted gilt columns at the pedestal corners
+            for pc in (p0, p1):
+                I("gold", lathe([(0, 0), (0.03, 0), (0.03, 0.03), (0.022, 0.05)] +
+                                [(0.022, 0.05 + 0.4 * t, 1) for t in (0.0, 0.5, 1.0)] +
+                                [(0.03, 0.47), (0.034, 0.5), (0, 0.5)], 16, flutes=8, flute_depth=0.2),
+                  D @ Tm(pc, vv + sv * 0.0, 0.16))
+        # bun feet
+        for pc in (p0 + 0.04, p1 - 0.04):
+            for vv in (-W + 0.06, W - 0.06):
+                I("mahogany", lathe([(0, 0), (0.05, 0), (0.07, 0.03), (0.065, 0.055), (0.04, 0.06), (0, 0.06)], 16),
+                  D @ Tm(pc, vv, 0))
+                I("gold", lathe([(0.0, 0.0), (0.052, 0.0), (0.052, 0.012), (0, 0.012)], 16), D @ Tm(pc, vv, 0))
+    # kneehole frieze drawer + central gilt mask
+    for vv, sv in ((-W + 0.04, -1), (W - 0.04, 1)):
+        I("mahogany", box(-0.42, vv - 0.01, H - 0.19, 0.42, vv + 0.01, H - 0.06), D)
+        I("gold", Geo().add(lathe([(0, 0), (0.07, 0), (0.075, 0.01), (0.04, 0.025), (0, 0.03)], 24), RX(-sv * pi / 2)),
+          D @ Tm(0, vv + sv * 0.01, H - 0.125))
+        for sx in (-1, 1):
+            I("gold", Geo().add(LEAF_GEO, Sc(0.12, 0.012, 0.03)), D @ Tm(sx * 0.2, vv + sv * 0.012, H - 0.125))
 
-    def L(x, y, z, a=0.0):
-        return D @ Tm(x, y, T0 + z) @ RZ(a)
+    T0 = H + 0.001
 
-    # --- desk (white laminate) and tiled upstand + periodic-table poster on the wall
-    I("desk_white", box(-0.72, -0.01, T0 - 0.03, 0.72, 0.71, T0), D)
-    I("desk_white", box(-0.72, 0.02, 0, -0.3, 0.69, T0 - 0.03), D)
-    for k in range(3):
-        I("plastic_black", box(-0.56, -0.012, 0.15 + 0.2 * k, -0.46, 0.02, 0.17 + 0.2 * k), D)
-        I("desk_white", box(-0.71, 0.0, 0.02 + 0.2 * k, -0.31, 0.02, 0.2 + 0.2 * k), D)
-    I("desk_white", box(0.68, 0.02, 0, 0.72, 0.69, T0 - 0.03), D)
-    I("desk_white", box(-0.3, 0.66, 0.3, 0.68, 0.69, T0 - 0.03), D)
-    I("tile", box(-0.85, 0.659, T0, 0.85, 0.664, T0 + 0.3), D, key="tile", origin=tuple(D @ Vector((0, 0.659, T0))))
-    # poster
-    pu0, pu1, pz0, pz1 = -0.6, 0.42, T0 + 0.42, T0 + 1.12
-    I("poster_paper", box(pu0, 0.708, pz0, pu1, 0.712, pz1), D)
-    for (uu, zz) in ((pu0 + 0.015, pz1 - 0.015), (pu1 - 0.015, pz1 - 0.015), (pu0 + 0.015, pz0 + 0.015),
-                     (pu1 - 0.015, pz0 + 0.015)):
-        I("tape", box(uu - 0.02, 0.705, zz - 0.012, uu + 0.02, 0.708, zz + 0.012), D)
-    build_periodic_table(D, pu0, pu1, pz0, pz1)
+    def L_(u, v, z=0.0, a=0.0):
+        return D @ Tm(u, v, T0 + z) @ RZ(a)
 
-    # --- desk lamp (black, LED bar)
-    I("plastic_black", Geo().add(box(-0.085, -0.065, 0, 0.085, 0.065, 0.028), L(0.5, 0.42, 0, 0.15)))
-    I("plastic_black", Geo().add(box(-0.022, -0.018, 0, 0.022, 0.018, 0.45), L(0.53, 0.46, 0.02, 0.15) @ RX(-0.12)))
-    head = L(0.53, 0.51, 0.47, 0.15) @ RZ(pi) @ RY(-0.06)
-    I("plastic_black", box(-0.03, -0.035, -0.012, 0.47, 0.035, 0.018), head)
-    I("led", box(0.1, -0.022, -0.0135, 0.44, 0.022, -0.012), head)
-    LIGHT_JOBS.append(("DeskLamp", "AREA", head @ Tm(0.27, 0, -0.016), 9.0, (1.0, 0.86, 0.68), 0.34, 0.04, False))
-
-    # --- ceramic stein-mug with photo strips
-    mug = L(-0.05, 0.52, 0)
-    I("ceramic", lathe([(0, 0), (0.062, 0), (0.07, 0.012), (0.076, 0.06), (0.073, 0.105), (0.068, 0.118),
-                        (0.06, 0.118), (0.062, 0.02), (0, 0.02)], 40), mug)
-    I("ceramic_brown", lathe([(0.066, 0.112), (0.071, 0.115), (0.072, 0.15), (0.066, 0.152), (0.062, 0.15),
-                              (0.061, 0.116), (0.066, 0.112)], 40), mug)
-    I("ceramic_brown", Geo().add(torus(0.045, 0.012, 24, 10), RX(pi / 2)), mug @ Tm(0.075, 0, 0.08) @ Sc(0.8, 1, 1.15))
-    for k in range(14):
-        a = 2 * pi * k / 14
-        I("ceramic_brown", Geo().add(box(-0.002, -0.004, -0.03, 0.002, 0.004, 0.03)),
-          mug @ RZ(a) @ Tm(0.0745, 0, 0.062))
-    for k, (dx, tilt, hgt) in enumerate(((-0.012, 0.08, 0.24), (0.014, -0.05, 0.2))):
-        I("photo", box(-0.028, -0.0007, 0, 0.028, 0.0007, hgt), mug @ Tm(dx, 0.012 * k, 0.03) @ RX(tilt) @ RZ(0.2 * k),
-          key="photo%d" % k, origin=tuple(mug @ Vector((dx, 0.012 * k, 0.03))))
-
-    # --- souvenir tower
-    I("bronze", lathe([(0, 0), (0.034, 0), (0.03, 0.012), (0.024, 0.03), (0.026, 0.036), (0.016, 0.046),
-                       (0.012, 0.07), (0.014, 0.075), (0.008, 0.085), (0.0045, 0.14), (0.003, 0.17),
-                       (0.0015, 0.19), (0, 0.205)], 4, phase=pi / 4), L(-0.21, 0.6, 0))
-    for zz, rr in ((0.036, 0.03), (0.075, 0.017)):
-        I("bronze", box(-rr, -rr, zz, rr, rr, zz + 0.004), L(-0.21, 0.6, 0))
-
-    # --- pocket dictionary with coins on top
-    dic = L(0.24, 0.43, 0, -0.1)
-    I("book_blue", box(-0.075, -0.05, 0, 0.075, 0.05, 0.004), dic)
-    I("book_blue", box(-0.075, -0.05, 0.034, 0.075, 0.05, 0.038), dic)
-    I("book_blue", box(-0.078, -0.05, 0, -0.072, 0.05, 0.038), dic)
-    I("paper", box(-0.072, -0.048, 0.004, 0.073, 0.048, 0.034), dic)
-    rnd = random.Random(5)
-    for k in range(7):
-        I("gold", cyl(0.0115, 0, 0.0019, 24), dic @ Tm(rnd.uniform(-0.055, 0.055), rnd.uniform(-0.035, 0.035),
-                                                     0.038 + 0.0019 * (k % 2)))
-
-    # --- orange bottle
-    bot = L(0.33, 0.27, 0)
-    I("plastic_orange", lathe([(0, 0), (0.032, 0), (0.034, 0.006), (0.034, 0.085), (0.026, 0.097),
-                               (0.019, 0.1), (0.019, 0.104), (0, 0.104)], 32), bot)
-    I("label", cyl(0.0348, 0.012, 0.072, 32), bot, key="label", origin=tuple(bot @ Vector((0, 0, 0))))
-    I("plastic_orange", lathe([(0, 0.1), (0.025, 0.1, 1), (0.025, 0.126, 1), (0, 0.126)], 48,
-                              flutes=40, flute_depth=0.06), bot)
-
-    # --- highlighter, pencil, gel pens, glue, ruler, cloth
-    hl = L(0.13, 0.22, 0.008, 0.38) @ RY(pi / 2)
-    I("plastic_black", cyl(0.0085, 0, 0.085, 6), hl)
-    I("plastic_orange", lathe([(0, 0.085), (0.009, 0.085), (0.0095, 0.115), (0.006, 0.122), (0, 0.122)], 16), hl)
-    I("plastic_orange", lathe([(0, -0.012), (0.008, -0.012), (0.0085, 0.0), (0, 0.0)], 16), hl)
-    pc = L(-0.13, 0.17, 0.0035, 0.2) @ RY(pi / 2)
-    I("plastic_red", cyl(0.0036, 0, 0.17, 6), pc)
-    I("wood_light", lathe([(0, 0.17), (0.0036, 0.17), (0.0012, 0.19), (0, 0.19)], 6), pc)
-    I("plastic_black", lathe([(0, 0.186), (0.0013, 0.186), (0, 0.194)], 6), pc)
-    gl = L(0.0, 0.33, 0.016, 0.55) @ RY(pi / 2)
-    I("plastic_white", lathe([(0, 0), (0.016, 0), (0.017, 0.06), (0.012, 0.075), (0, 0.075)], 20), gl)
-    I("plastic_white", lathe([(0, 0.075), (0.008, 0.075), (0.006, 0.095), (0, 0.098)], 12), gl)
-    I("acrylic", box(-0.09, -0.016, 0, 0.09, 0.016, 0.0025), L(-0.08, 0.29, 0.004, -0.15))
-
-    def cloth(s_, t_):
-        x = (s_ - 0.5) * 0.24
-        y = (t_ - 0.5) * 0.2
-        r = hypot(x, y)
-        z = 0.004 + 0.018 * max(0.0, 1 - r / 0.12) ** 2 + 0.006 * (mnoise.noise(Vector((x * 30, y * 30, 1.3))) + 0.6)
-        return (x, y, max(0.002, z))
-    I("cloth_blue", grid_surface(30, 26, cloth), L(-0.05, 0.36, 0, 0.3))
-    I("yellow", cyl(0.032, 0, 0.003, 32), L(-0.17, 0.4, 0.001))
-
-    # --- stack of school notebooks + glasses case + tape roll
-    for k in range(5):
-        a = -0.35 + 0.05 * k
-        m = L(-0.47 + 0.008 * k, 0.4 - 0.006 * k, 0.012 * k, a)
-        I("book_blue" if k % 2 == 0 else "book_teal", box(-0.15, -0.105, 0, 0.15, 0.105, 0.0025), m)
-        I("paper", box(-0.148, -0.1, 0.0025, 0.146, 0.1, 0.0095), m)
-        I("book_blue" if k % 2 == 0 else "book_teal", box(-0.15, -0.105, 0.0095, 0.15, 0.105, 0.012), m)
-    I("label_white", box(-0.06, -0.03, 0, 0.06, 0.03, 0.0008), L(-0.42, 0.37, 0.06, -0.15))
-    I("plastic_black", Geo().add(sphere(1.0, 24, 12), Sc(0.085, 0.035, 0.028)), L(-0.43, 0.62, 0.028, 0.1))
-    I("tape", ring(0.037, 0.052, 0, 0.025, 40), L(-0.63, 0.12, 0))
-    I("green", ring(0.035, 0.0375, 0, 0.025, 40), L(-0.63, 0.12, 0))
-    I("plastic_white", box(-0.022, -0.011, 0, 0.022, 0.011, 0.012), L(0.46, 0.08, 0, 0.3))
-    I("green", lathe([(0, 0), (0.032, 0), (0.033, 0.014), (0.03, 0.018), (0, 0.018)], 32), L(0.62, 0.06, 0))
-    I("plastic_white", lathe([(0, 0.0175), (0.022, 0.0175), (0.018, 0.02), (0, 0.02)], 24), L(0.62, 0.06, 0))
-
-    # --- open textbook (front-left)
-    tb = L(-0.37, 0.06, 0, 0.02)
-    for side in (-1, 1):
-        x0, x1 = (-0.21, 0.0) if side < 0 else (0.0, 0.21)
-        I("paper", box(x0, -0.14, 0, x1, 0.14, 0.012), tb)
-        I("book_blue", box(x0 - 0.004 * (side < 0), -0.142, -0.002, x1 + 0.004 * (side > 0), 0.142, 0.0), tb)
-    rnd = random.Random(11)
-    for col in (0, 1):
-        xs = (-0.19, -0.02) if col == 0 else (0.02, 0.19)
-        y = 0.115
-        while y > -0.12:
-            if col == 1 and -0.11 < y < -0.035:
-                y -= 0.007
-                continue
-            if col == 1 and abs(y - 0.075) < 0.012:
-                y -= 0.007
-                continue
-            ln = xs[1] - xs[0] - (rnd.uniform(0.0, 0.06) if rnd.random() < 0.15 else 0.0)
-            I("ink_gray", box(xs[0], y - 0.0006, 0.0121, xs[0] + ln, y + 0.0006, 0.0122), tb)
-            y -= 0.0052
-    I("photo_flood", box(0.02, -0.11, 0.0121, 0.19, -0.04, 0.0124), tb, key="photo_flood",
-      origin=tuple(tb @ Vector((0.02, -0.11, 0.0121))))
-    I("plastic_blue", Geo().add(rod(0.14, 0.006, 12)), L(-0.21, -0.03, 0.019, 1.35))
-    I("plastic_white", Geo().add(rod(0.03, 0.0065, 12)), L(-0.21, -0.03, 0.019, 1.35))
-    TEXT_JOBS.append(("TB_Causes", "Causes", 0.008, tb @ Tm(0.04, 0.09, 0.0124), "ink_dark", 0.0003, 1.0, "bold", 1.0, "LEFT"))
-    TEXT_JOBS.append(("TB_Case", "Punjab Floods 2025: A Case Study", 0.0075, tb @ Tm(-0.2, -0.125, 0.0124), "ink_dark",
-                      0.0003, 1.0, "bold", 1.0, "LEFT"))
-
-    # --- open ruled notebook with the handwritten answer (front-right)
-    nb = L(0.29, 0.05, 0, -0.04)
-    for side in (-1, 1):
-        x0, x1 = (-0.2, 0.0) if side < 0 else (0.0, 0.2)
-        I("paper", box(x0, -0.13, 0, x1, 0.13, 0.008), nb)
-        I("book_blue", box(x0, -0.132, -0.0015, x1, 0.132, 0.0), nb)
-        o = tuple(nb @ Vector((x0, 0.13, 0.0081)))
-        I("ruled", box(x0, -0.13, 0.008, x1, 0.13, 0.0081), nb, key="Page%+d" % side, origin=o)
-    I("plastic_black", Geo().add(rod(0.15, 0.0055, 12)), L(0.2, 0.2, 0.014, 0.05))
-    I("plastic_blue", Geo().add(rod(0.025, 0.0058, 12)), L(0.35, 0.2075, 0.014, 0.05))
-    answer = ("Q.  What are the two types of causes in\n"
-              "     the Punjab floods?\n"
+    # leather blotter with gilt corners
+    I("leather_blue", box(-0.42, -0.46, 0, 0.42, -0.02, 0.006), L_(0, 0))
+    I("blotting", box(-0.39, -0.43, 0.006, 0.39, -0.05, 0.007), L_(0, 0))
+    for sx in (-1, 1):
+        I("leather_blue", box(sx * 0.42 - sx * 0.09 - 0.045, -0.465, 0, sx * 0.42 - sx * 0.09 + 0.045, -0.015, 0.009), L_(0, 0))
+        for vv in (-0.465, -0.015):
+            I("gold", box(sx * 0.42 - 0.03, vv - 0.003, 0.0, sx * 0.42 + 0.003 * sx, vv + 0.003, 0.0095), L_(0, 0))
+    # state letter on the blotter: letterhead + the handwritten answer
+    lt = L_(-0.02, -0.24, 0.0075, 0.03)
+    I("parchment", box(-0.105, -0.148, 0, 0.105, 0.148, 0.0006), lt, key="letter", origin=tuple(lt @ Vector((0, 0, 0))))
+    I("gold", box(-0.012, 0.118, 0.0006, 0.012, 0.136, 0.0009), lt)
+    TEXT_JOBS.append(("Letter_Head", NAME, 0.0062, lt @ Tm(0, 0.107, 0.00075), "gold", 0.0001, 1.05, "serif", 1.0, "CENTER"))
+    TEXT_JOBS.append(("Letter_Sub", "Office of the President  ·  " + YEAR, 0.0042, lt @ Tm(0, 0.099, 0.00075), "ink_dark",
+                      0.0, 1.05, "serif", 1.0, "CENTER"))
+    I("gold", box(-0.09, 0.093, 0.0006, 0.09, 0.0935, 0.0008), lt)
+    answer = ("Q. What are the two types of causes in\n"
+              "    the Punjab floods?\n"
               "Ans. Natural cause: In 2025, Punjab faced\n"
               "very heavy monsoon rains, which were\n"
               "intensified by the western disturbances\n"
-              "that brought even more moisture &\n"
-              "rain. It rained not only in Punjab,\n"
-              "but also in Himachal Pradesh and\n"
-              "Jammu and Kashmir. The major rivers\n"
-              "of Punjab, the Satluj, the Beas, the\n"
-              "Ravi and the Ghaggar, were already\n"
-              "flowing high before the heavy rain\n"
-              "began. When additional rain fell, water\n"
-              "from the hills and local rainfall\n"
+              "that brought even more moisture & rain.\n"
+              "It rained not only in Punjab, but also in\n"
+              "Himachal Pradesh and Jammu and Kashmir.\n"
+              "The major rivers of Punjab, the Satluj,\n"
+              "the Beas, the Ravi and the Ghaggar, were\n"
+              "already flowing high before the heavy\n"
+              "rain began. When additional rain fell,\n"
+              "water from the hills and local rainfall\n"
               "caused rivers to overflow, leading to\n"
               "severe flooding in many parts of Punjab.")
-    # handwriting sits on the 8.1 mm ruling: line distance = size * space_line
-    TEXT_JOBS.append(("Notebook_Answer", answer, 0.0112, nb @ Tm(-0.196, 0.0985, 0.0083), "ink_blue", 0.00012, 0.97,
-                      "hand", 0.0081 / 0.0112, "LEFT"))
-    return D
+    TEXT_JOBS.append(("Letter_Answer", answer, 0.0076, lt @ Tm(-0.094, 0.086, 0.00075), "ink_blue", 0.00008, 0.97,
+                      "hand", 1.14, "LEFT"))
+    # fountain pen resting on the letter
+    pen = L_(0.13, -0.27, 0.012, 1.15)
+    I("lacquer", Geo().add(rod(0.11, 0.0065, 20)), pen)
+    I("gold", Geo().add(rod(0.006, 0.0068, 20)), pen @ Tm(0.04, 0, 0))
+    I("gold", Geo().add(lathe([(0, 0), (0.0062, 0), (0.002, 0.025), (0, 0.03)], 12), RY(pi / 2)), pen @ Tm(0.11, 0, 0))
+    I("gold", box(-0.002, 0.004, -0.001, 0.045, 0.006, 0.002), pen)
 
+    # briefing dossier (open, leather-bound) to the President's left
+    db = L_(-0.72, -0.18, 0.0, 0.12)
+    for side in (-1, 1):
+        x0, x1 = (-0.215, 0.0) if side < 0 else (0.0, 0.215)
+        I("leather_red", box(x0 - 0.008 * (side < 0), -0.152, 0, x1 + 0.008 * (side > 0), 0.152, 0.004), db)
+        I("paper", box(x0 + 0.004, -0.146, 0.004, x1 - 0.004, 0.146, 0.014), db)
+    rnd = random.Random(11)
+    for col in (0, 1):
+        xs = (-0.195, -0.025) if col == 0 else (0.025, 0.195)
+        y = 0.105
+        while y > -0.13:
+            if col == 1 and -0.12 < y < -0.04:
+                y -= 0.0052
+                continue
+            ln = xs[1] - xs[0] - (rnd.uniform(0.0, 0.07) if rnd.random() < 0.15 else 0.0)
+            I("ink_gray", box(xs[0], y - 0.0006, 0.0141, xs[0] + ln, y + 0.0006, 0.0142), db)
+            y -= 0.0052
+    I("photo_flood", box(0.025, -0.12, 0.0141, 0.195, -0.045, 0.0144), db, key="photo_flood",
+      origin=tuple(db @ Vector((0.025, -0.12, 0.0141))))
+    TEXT_JOBS.append(("Dossier_Title", "PUNJAB FLOODS 2025: A CASE STUDY", 0.0068, db @ Tm(-0.11, 0.128, 0.0144), "ink_dark",
+                      0.0001, 1.0, "bold", 1.0, "CENTER"))
+    TEXT_JOBS.append(("Dossier_Causes", "Causes", 0.009, db @ Tm(0.04, 0.12, 0.0144), "ink_dark", 0.0001, 1.0, "bold",
+                      1.0, "LEFT"))
+    I("gold", box(-0.004, -0.152, 0.004, 0.004, 0.152, 0.0145), db)
 
-PT_SYMBOLS = ("H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr "
-              "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb "
-              "Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf "
-              "Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og").split()
-
-
-def pt_pos(Z):
-    if Z == 1:
-        return 1, 1
-    if Z == 2:
-        return 18, 1
-    for start, row in ((3, 2), (11, 3)):
-        if start <= Z < start + 8:
-            k = Z - start
-            return (k + 1 if k < 2 else k + 11), row
-    if 19 <= Z <= 36:
-        return Z - 18, 4
-    if 37 <= Z <= 54:
-        return Z - 36, 5
-    if Z in (55, 56):
-        return Z - 54, 6
-    if 57 <= Z <= 71:
-        return 3 + Z - 57, 9
-    if 72 <= Z <= 86:
-        return Z - 68, 6
-    if Z in (87, 88):
-        return Z - 86, 7
-    if 89 <= Z <= 103:
-        return 3 + Z - 89, 10
-    return Z - 100, 7
-
-
-def pt_cat(Z):
-    sets = [("pt_alkali", {3, 11, 19, 37, 55, 87}), ("pt_alkaline", {4, 12, 20, 38, 56, 88}),
-            ("pt_metalloid", {5, 14, 32, 33, 51, 52}), ("pt_nonmetal", {1, 6, 7, 8, 15, 16, 34}),
-            ("pt_halogen", {9, 17, 35, 53, 85, 117}), ("pt_noble", {2, 10, 18, 36, 54, 86, 118}),
-            ("pt_post", {13, 31, 49, 50, 81, 82, 83, 84, 113, 114, 115, 116})]
-    for name, st in sets:
-        if Z in st:
-            return name
-    if 57 <= Z <= 71:
-        return "pt_lanth"
-    if 89 <= Z <= 103:
-        return "pt_actin"
-    return "pt_trans"
-
-
-def build_periodic_table(D, pu0, pu1, pz0, pz1):
-    cw = (pu1 - pu0 - 0.06) / 18.0
-    ch = cw * 1.02
-    top = pz1 - 0.08
-    TEXT_JOBS.append(("PT_Title", "PERIODIC TABLE OF THE ELEMENTS", 0.026, D @ Tm((pu0 + pu1) / 2, 0.7075, pz1 - 0.04) @ RX(pi / 2),
-                      "ink_dark", 0.0002, 1.05, "sans_bold", 1.0, "CENTER"))
-    for Z, sym in enumerate(PT_SYMBOLS, start=1):
-        col, row = pt_pos(Z)
-        u = pu0 + 0.03 + (col - 0.5) * cw
-        z = top - (row - 0.5) * ch - (0.025 if row >= 9 else 0.0)
-        I(pt_cat(Z), box(u - cw / 2 + 0.0012, 0.7065, z - ch / 2 + 0.0012, u + cw / 2 - 0.0012, 0.708, z + ch / 2 - 0.0012), D)
-        TEXT_JOBS.append(("PT_%s" % sym, sym, cw * 0.42, D @ Tm(u, 0.7062, z - cw * 0.04) @ RX(pi / 2), "ink_dark",
-                          0.0, 1.0, "sans_bold", 1.0, "CENTER"))
-        TEXT_JOBS.append(("PT_n%d" % Z, str(Z), cw * 0.18, D @ Tm(u, 0.7062, z + cw * 0.3) @ RX(pi / 2), "ink_dark",
-                          0.0, 1.0, "sans", 1.0, "CENTER"))
-
-
-def desk_chair(D):
-    m = D @ Tm(-0.25, -0.62, 0) @ RZ(0.35)
+    # silver-gilt inkstand with crystal inkwells, quill and bell (far side, centre)
+    ik = L_(0.0, 0.3, 0.0)
+    I("gold", lathe([(0, 0), (0.24, 0), (0.25, 0.012), (0.24, 0.02), (0.22, 0.02), (0.22, 0.012), (0, 0.012)], 4,
+                    phase=pi / 4), ik @ Sc(1.0, 0.45, 1.0))
     for sx in (-1, 1):
-        for sy in (-1, 1):
-            I("walnut", lathe([(0, 0), (0.022, 0), (0.026, 0.1), (0.018, 0.3), (0.024, 0.44), (0, 0.44)], 10),
-              m @ Tm(sx * 0.21, sy * 0.2, 0))
-    I("walnut", box(-0.25, -0.24, 0.44, 0.25, 0.24, 0.48), m)
-    I("velvet", Geo().add(lathe([(0, 0), (0.25, 0), (0.25, 0.03), (0.2, 0.07), (0, 0.075)], 4, phase=pi / 4),
-                          Sc(1.0, 0.96, 1.0)), m @ Tm(0, 0, 0.48))
+        I("crystal", lathe([(0, 0.012), (0.045, 0.012), (0.05, 0.03), (0.05, 0.075), (0.035, 0.085), (0.02, 0.09),
+                            (0, 0.09)], 8), ik @ Tm(sx * 0.11, 0, 0))
+        I("ink_dark", cyl(0.03, 0.02, 0.06, 16), ik @ Tm(sx * 0.11, 0, 0))
+        I("gold", lathe([(0, 0.088), (0.03, 0.088), (0.032, 0.1), (0.015, 0.11), (0.01, 0.125), (0, 0.13)], 16),
+          ik @ Tm(sx * 0.11, 0, 0))
+    I("gold", lathe([(0, 0.012), (0.04, 0.012), (0.045, 0.02), (0.035, 0.04), (0.04, 0.07), (0.01, 0.1), (0.008, 0.13),
+                     (0.016, 0.14), (0, 0.15)], 20), ik)
+    qm = ik @ Tm(0.15, 0.02, 0.03) @ RY(-0.55) @ RZ(0.3)
+
+    def quill(s_, t_):
+        z = 0.28 * t_
+        w = 0.022 * sin(pi * min(1.0, t_ * 1.15)) * (s_ - 0.5) * 2 * (t_ > 0.18)
+        return (w, 0.01 * sin(pi * t_) + 0.006 * abs(s_ - 0.5), z)
+    I("quill", grid_surface(6, 24, quill), qm)
+    I("ink_dark", cyl(0.002, -0.02, 0.0, 6), qm)
+
+    # brass banker's lamp with a green glass shade (President's right, far side)
+    bl = L_(0.78, 0.3, 0.0, -0.3)
+    I("gold", lathe([(0, 0), (0.11, 0), (0.115, 0.012), (0.08, 0.025), (0.05, 0.035), (0, 0.035)], 4, phase=pi / 4),
+      bl @ Sc(1.25, 0.8, 1))
+    I("gold", cyl(0.012, 0.035, 0.36, 12), bl)
+    I("gold", box(-0.012, -0.012, 0.34, 0.012, 0.09, 0.36), bl)
+    sh = bl @ Tm(0, 0.04, 0.37) @ RZ(pi / 2)
+    I("lamp_green", Geo().add(lathe([(0.0, -0.17), (0.08, -0.17), (0.09, 0.0), (0.08, 0.17), (0.0, 0.17)], 24),
+                              RY(pi / 2)), sh @ Sc(1, 1, 0.7))
+    I("bulb", box(-0.14, -0.045, -0.06, 0.14, 0.045, -0.05), sh)
+    I("gold", Geo().add(lathe([(0, 0), (0.015, 0), (0.008, 0.05), (0.012, 0.06), (0, 0.065)], 10)), bl @ Tm(0.05, 0.04, 0.3))
+    LIGHT_JOBS.append(("BankersLamp", "AREA", sh @ Tm(0, 0, -0.07), 10.0, (1.0, 0.82, 0.58), 0.28, 0.1, False))
+
+    # gilt-bronze desk clock on a marble base (President's left, far side)
+    ck = L_(-0.82, 0.32, 0.0, 0.25)
+    I("marble", box(-0.11, -0.06, 0, 0.11, 0.06, 0.03), ck)
+    I("gold", lathe([(0, 0), (0.07, 0), (0.075, 0.03), (0.06, 0.05), (0.07, 0.2), (0.05, 0.24), (0.02, 0.28), (0, 0.3)],
+                    4, phase=pi / 4), ck @ Tm(0, 0, 0.03) @ Sc(1, 0.6, 1))
+    I("paper", Geo().add(cyl(0.045, 0, 0.004, 32), RX(pi / 2)), ck @ Tm(0, -0.045, 0.16))
+    I("gold", Geo().add(torus(0.048, 0.006, 32, 6), RX(pi / 2)), ck @ Tm(0, -0.047, 0.16))
+    # leather-bound reference volumes between gilt bookends, and a gold medal case
+    bk = L_(-1.0, 0.02, 0.0, pi / 2 + 0.05)
+    for k, mat in enumerate(("book_red", "book_navy", "book_green", "book_tan", "book_red")):
+        th = 0.04 + 0.006 * (k % 2)
+        u0 = -0.13 + sum(0.044 + 0.006 * (j % 2) for j in range(k))
+        I(mat, box(u0, -0.085, 0, u0 + th, 0.085, 0.24 - 0.012 * (k % 3)), bk)
+        for zb in (0.03, 0.18):
+            I("gold", box(u0 - 0.001, -0.087, zb, u0 + th + 0.001, -0.084, zb + 0.008), bk)
     for sx in (-1, 1):
-        I("walnut", box(sx * 0.21 - 0.02, -0.24, 0.48, sx * 0.21 + 0.02, -0.2, 1.02), m @ RX(0.0))
-    I("walnut", box(-0.24, -0.25, 0.92, 0.24, -0.2, 1.04), m)
-    I("walnut", box(-0.03, -0.24, 0.5, 0.03, -0.21, 0.92), m)
+        I("gold", box(sx * 0.15 - 0.012, -0.06, 0, sx * 0.15 + 0.012, 0.06, 0.16), bk)
+        I("gold", sphere(0.03, 12, 8), bk @ Tm(sx * 0.15, 0, 0.18))
+    mc = L_(0.55, -0.05, 0.0, -0.2)
+    I("leather_blue", box(-0.09, -0.07, 0, 0.09, 0.07, 0.025), mc)
+    I("velvet", box(-0.08, -0.06, 0.02, 0.08, 0.06, 0.026), mc)
+    for k in range(3):
+        I("gold", cyl(0.022, 0.026, 0.03, 32), mc @ Tm(-0.05 + 0.05 * k, 0.0, 0))
+    # presidential seal paperweight + magnifying glass
+    I("gold", lathe([(0, 0), (0.045, 0), (0.05, 0.01), (0.045, 0.03), (0.02, 0.04), (0, 0.042)], 32), L_(0.35, 0.12, 0))
+    mg = L_(0.36, -0.36, 0.006, 0.6)
+    I("gold", Geo().add(torus(0.04, 0.005, 32, 6)), mg)
+    I("crystal", cyl(0.038, -0.002, 0.002, 32), mg)
+    I("mahogany", Geo().add(rod(0.1, 0.008, 12)), mg @ Tm(0.042, 0, 0))
+    # nameplate facing the visitors
+    np_ = D @ Tm(0, W - 0.13, T0) @ RZ(pi)
+    I("mahogany", prism([(-0.17, 0), (0.17, 0), (0.17, 0.045), (-0.17, 0.045)], -0.02, 0.02), np_)
+    I("gold", prism([(-0.16, 0.012), (0.16, 0.012), (0.16, 0.06), (-0.16, 0.06)], -0.024, -0.02), np_ @ RX(0.0))
+    TEXT_JOBS.append(("Nameplate", "THE PRESIDENT", 0.026, np_ @ Tm(0, -0.0245, 0.036) @ RX(pi / 2), "ink_dark",
+                      0.0006, 1.15, "serif", 1.0, "CENTER"))
 
 
 def build_interior():
     x0, x1, y0, y1, z0, z1 = ROOM
     Fz = FLOOR_Z
     rnd = random.Random(42)
-    # floor, ceiling, cornice, ceiling beams + rosette
     I("parquet", box(x0, y0, z0, x1, y1, Fz), key="parquet", origin=(0, 0, 0))
-    I("plaster_white", box(x0, y0, z1 - 0.05, x1, y1, z1))
-    for a, b, e in ((-0.6, -0.42, 0.06), (-0.42, -0.3, 0.12), (-0.3, -0.18, 0.22), (-0.18, -0.05, 0.36)):
+    # coffered, gilded ceiling with a deep cove cornice
+    I("paint_ivory", box(x0, y0, z1 - 0.05, x1, y1, z1), key="ceiling")
+    for a, b, e in ((-0.85, -0.7, 0.05), (-0.7, -0.58, 0.12), (-0.58, -0.46, 0.2), (-0.46, -0.3, 0.32),
+                    (-0.3, -0.05, 0.5)):
         za, zb = z1 + a, z1 + b
-        I("plaster_white", box(x0, y0, za, x1, y0 + e, zb))
-        I("plaster_white", box(x0, y1 - e, za, x1, y1, zb))
-        I("plaster_white", box(x0, y0, za, x0 + e, y1, zb))
-        I("plaster_white", box(x1 - e, y0, za, x1, y1, zb))
-    for k in range(1, 3):
-        xx = x0 + (x1 - x0) * k / 3
-        I("plaster_white", box(xx - 0.16, y0, z1 - 0.35, xx + 0.16, y1, z1 - 0.05))
-        yy = y0 + (y1 - y0) * k / 3
-        I("plaster_white", box(x0, yy - 0.16, z1 - 0.35, x1, yy + 0.16, z1 - 0.05))
+        for g in (box(x0, y0, za, x1, y0 + e, zb), box(x0, y1 - e, za, x1, y1, zb),
+                  box(x0, y0, za, x0 + e, y1, zb), box(x1 - e, y0, za, x1, y1, zb)):
+            I("paint_ivory", g, key="ceiling")
+    for e, za in ((0.13, z1 - 0.72), (0.34, z1 - 0.33)):
+        for g in (box(x0, y0, za, x1, y0 + e, za + 0.03), box(x0, y1 - e, za, x1, y1, za + 0.03),
+                  box(x0, y0, za, x0 + e, y1, za + 0.03), box(x1 - e, y0, za, x1, y1, za + 0.03)):
+            I("gold", g)
+    n = 4
+    for k in range(1, n):
+        xx = x0 + 0.5 + (x1 - x0 - 1.0) * k / n
+        I("paint_ivory", box(xx - 0.14, y0 + 0.5, z1 - 0.38, xx + 0.14, y1 - 0.5, z1 - 0.05), key="ceiling")
+        I("gold", box(xx - 0.15, y0 + 0.5, z1 - 0.4, xx + 0.15, y1 - 0.5, z1 - 0.38))
+        yy = y0 + 0.5 + (y1 - y0 - 1.0) * k / n
+        I("paint_ivory", box(x0 + 0.5, yy - 0.14, z1 - 0.38, x1 - 0.5, yy + 0.14, z1 - 0.05), key="ceiling")
+        I("gold", box(x0 + 0.5, yy - 0.15, z1 - 0.4, x1 - 0.5, yy + 0.15, z1 - 0.38))
     cxr, cyr = (x0 + x1) / 2, (y0 + y1) / 2
-    I("plaster_white", lathe([(0, 0), (0.75, 0), (0.7, -0.05), (0.45, -0.08), (0.3, -0.12), (0.12, -0.16), (0, -0.17)], 48),
-      Tm(cxr, cyr, z1 - 0.35))
-    chandelier(cxr, cyr, z1 - 0.5, Fz + 3.6)
-    # wainscoting, dado and picture rails on all four walls
+    for i in range(n):
+        for j in range(n):
+            px = x0 + 0.5 + (x1 - x0 - 1.0) * (i + 0.5) / n
+            py = y0 + 0.5 + (y1 - y0 - 1.0) * (j + 0.5) / n
+            if abs(px - cxr) < 1.5 and abs(py - cyr) < 1.5:
+                continue
+            I("gold", lathe([(0, 0), (0.22, 0), (0.18, -0.03), (0.08, -0.06), (0, -0.07)], 16), Tm(px, py, z1 - 0.05))
+    I("gold", lathe([(0, 0), (1.0, 0), (0.95, -0.05), (0.6, -0.09), (0.35, -0.14), (0.15, -0.2), (0, -0.22)], 48),
+      Tm(cxr, cyr, z1 - 0.38))
+    chandelier(cxr, cyr, z1 - 0.55, Fz + 3.85)
+
     fr = wall_frames()
-    for name, (F, ua, ub) in fr.items():
-        I("walnut", box(ua, -0.03, Fz, ub, 0, Fz + 0.8), F)
-        I("walnut", box(ua, -0.05, Fz, ub, 0, Fz + 0.18), F)
-        I("walnut", box(ua, -0.055, Fz + 0.76, ub, 0, Fz + 0.83), F)
-        I("walnut", box(ua, -0.04, Fz + 4.15, ub, 0, Fz + 4.2), F)
-        n = int((ub - ua) / 1.05)
-        for k in range(n):
-            p = ua + (ub - ua) * k / n
-            q = ua + (ub - ua) * (k + 1) / n
-            I("walnut", box(p + 0.09, -0.045, Fz + 0.27, q - 0.09, -0.03, Fz + 0.68), F)
-    # windows: front (3) and west (1)
-    Ff = fr["front"][0]
+    Ff, Fb, Fw, Fe = fr["front"][0], fr["back"][0], fr["west"][0], fr["east"][0]
+    # boiserie: ivory/gilt wainscot + gilt-framed silk panels
+    boiserie(Ff, *fr["front"][1:], Fz, [])
+    boiserie(Fb, *fr["back"][1:], Fz, [(-22.75, -20.3), (-15.7, -13.25)])
+    boiserie(Fw, *fr["west"][1:], Fz, [(-9.15, -6.05), (-5.3, -3.6)])
+    boiserie(Fe, *fr["east"][1:], Fz, [])
+    for u in (-23.05, -20.0, -16.0, -12.95):
+        in_pilaster(Fb, u, Fz, Fz + 4.55)
+    for u in (-9.45, -5.7, -3.35, -13.05):
+        in_pilaster(Fw, u, Fz, Fz + 4.55)
+    for u in (3.2, 6.0, 13.05):
+        in_pilaster(Fe, u, Fz, Fz + 4.55)
+    # windows
     for x in (-21.5, -18.0, -14.5):
         window_dressing(Ff, -x, 1.8, 8.75, 3.7, Fz)
         LIGHT_JOBS.append(("Portal_%g" % x, "AREA", Tm(x, y0 + 0.02, 8.75 + 1.85) @ RX(pi / 2), 0.0, (1, 1, 1),
                            1.8, 3.7, True))
-    Fw = fr["west"][0]
     window_dressing(Fw, -11.5, 1.7, 8.75, 3.6, Fz)
     LIGHT_JOBS.append(("Portal_west", "AREA", Tm(x0 + 0.02, -11.5, 8.75 + 1.8) @ RY(-pi / 2) @ RZ(pi / 2), 0.0,
                        (1, 1, 1), 1.7, 3.6, True))
-    # fireplace + mirror on the back wall, flanked by portraits
-    Fb = fr["back"][0]
+    # back wall: fireplace, mirror, portraits, urns
     fireplace(Fb, cxr, Fz)
-    picture(Fb, cxr - 3.2, Fz + 2.6, 1.0, 1.35, "Portrait_A")
-    picture(Fb, cxr + 3.2, Fz + 2.6, 1.0, 1.35, "Portrait_B")
-    # bookcase on the east wall + a landscape painting
-    Fe = fr["east"][0]
-    bookcase(Fe, 6.4, 12.4, Fz, rnd)
-    picture(Fe, 4.5, Fz + 2.3, 1.6, 1.05, "Landscape", mat="painting_land")
-    # west wall: the desk, a portrait, the flag; globe near the window
-    picture(Fw, -5.2, Fz + 2.5, 0.95, 1.3, "Portrait_C")
+    picture(Fb, -21.5, Fz + 2.8, 1.55, 1.1, "Landscape_A", mat="painting_land")
+    picture(Fb, -14.5, Fz + 2.8, 1.55, 1.1, "Landscape_B", mat="painting_land2")
+    pedestal_urn(cxr - 2.15, y1 - 0.4)
+    pedestal_urn(cxr + 2.15, y1 - 0.4)
+    # east wall: grand doors and mahogany library
+    grand_doors(Fe, 4.6, Fz)
+    bookcase(Fe, 6.5, 12.6, Fz, rnd)
+    # west wall: state portrait between the flags, behind the President's desk
+    great_seal(Fw, DESK_C[1], Fz + 3.05)
+    flag_on_pole(x0 + 0.55, DESK_C[1] - 1.75, "Flag_National", "flag", lean=0.25)
+    flag_on_pole(x0 + 0.55, DESK_C[1] + 1.75, "Flag_Standard", "flag_standard", lean=-0.25)
+    # the President's desk, chair and visitor chairs
     D = desk_frame()
-    desk_items(D)
-    desk_chair(D)
-    flag_stand(x0 + 0.55, -6.55, Fz)
-    globe(-20.4, -11.6, Fz)
-    # rug
-    I("rug", box(x0 + 2.0, y0 + 1.6, Fz, x1 - 2.3, y1 - 2.0, Fz + 0.012), key="rug",
-      origin=((x0 + 2.0 + x1 - 2.3) / 2, (y0 + 1.6 + y1 - 2.0) / 2, Fz))
+    presidential_desk(D)
+    president_chair(facing(DESK_C[0] - 0.92, DESK_C[1], 0.0))
+    visitor_chair(facing(DESK_C[0] + 1.45, DESK_C[1] - 0.72, pi + 0.2))
+    visitor_chair(facing(DESK_C[0] + 1.45, DESK_C[1] + 0.72, pi - 0.2))
+    # sitting area by the fireplace
+    sofa(facing(cxr, -6.35, pi / 2))
+    coffee_table(facing(cxr, -5.15, pi / 2))
+    visitor_chair(facing(cxr - 1.75, -4.75, 0.0))
+    visitor_chair(facing(cxr + 1.75, -4.75, pi))
+    globe(-15.0, -11.9)
+    # Persian carpets
+    I("rug", box(x0 + 1.6, y0 + 1.9, Fz, x1 - 3.2, -7.45, Fz + 0.012), key="rug",
+      origin=((x0 + 1.6 + x1 - 3.2) / 2, (y0 + 1.9 - 7.45) / 2, Fz))
+    I("rug", box(cxr - 2.4, y1 - 4.3, Fz, cxr + 2.4, y1 - 0.9, Fz + 0.014), key="rug2",
+      origin=(cxr, y1 - 2.6, Fz))
 
 
 # ----------------------------------------------------------------- materials
@@ -2347,52 +2556,72 @@ def mat_plain(name, base, rough=0.5, metal=0.0, coat=0.0, sheen=0.0, trans=0.0, 
     return T.output(T.principled(**kw))
 
 
-def mat_wall_stripe():
+def mat_damask():
+    """Royal-blue silk damask: tone-on-tone medallion lattice with a silky sheen."""
     T = NT("plaster_wall")
     P = T.coord("Object")
     xyz = T.sep(P)
     u = T.math("ADD", xyz[0], xyz[1])
-    st = T.math("SINE", T.math("MULTIPLY", u, 2 * pi / 0.28))
-    band = T.math("GREATER_THAN", st, 0.15)
-    col = T.mix(band, (0.55, 0.40, 0.12), (0.64, 0.49, 0.17))
-    pin = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("SUBTRACT", st, 0.15)), 0.06)
-    col = T.mix(T.math("MULTIPLY", pin, 0.6), col, (0.78, 0.66, 0.36))
-    n = T.noise(P, 1.5, 6, 0.6)
-    col = T.mix(T.maprange(n.outputs["Fac"], 0.3, 0.7, 0.0, 0.18), col, (0.4, 0.3, 0.1))
-    dirt = T.ramp(T.ao(0.6), [(0.0, (0.5, 0.45, 0.4)), (0.9, (1, 1, 1))])
-    col = T.mix(0.7, col, dirt, "MULTIPLY")
-    nrm = T.bump(T.noise(P, 60, 6).outputs["Fac"], 0.06, 0.004)
-    return T.output(T.principled(base=col, rough=0.75, normal=nrm, sheen=0.2))
+    warp = T.noise(P, 9.0, 3, 0.5)
+    u2 = T.math("ADD", u, T.math("MULTIPLY", T.math("SUBTRACT", warp.outputs["Fac"], 0.5), 0.03))
+    pu = T.math("SUBTRACT", T.math("FRACT", T.math("DIVIDE", u2, 0.42)), 0.5)
+    pz = T.math("SUBTRACT", T.math("FRACT", T.math("DIVIDE", T.math("ADD", xyz[2], T.math("MULTIPLY",
+                T.math("FLOOR", T.math("DIVIDE", u2, 0.42)), 0.31)), 0.62)), 0.5)
+    rr = T.math("SQRT", T.math("ADD", T.math("MULTIPLY", T.math("MULTIPLY", pu, pu), 2.2), T.math("MULTIPLY", pz, pz)))
+    ang = T.math("ARCTAN2", pz, pu)
+    lobe = T.math("ADD", 0.3, T.math("MULTIPLY", 0.08, T.math("COSINE", T.math("MULTIPLY", ang, 6.0))))
+    motif = T.math("LESS_THAN", rr, lobe)
+    inner = T.math("LESS_THAN", rr, T.math("MULTIPLY", lobe, 0.45))
+    m2 = T.math("SUBTRACT", motif, T.math("MULTIPLY", inner, 0.6))
+    col = T.mix(m2, (0.012, 0.03, 0.15), (0.03, 0.065, 0.27))
+    dirt = T.ramp(T.ao(0.5), [(0.0, (0.55, 0.55, 0.6)), (0.9, (1, 1, 1))])
+    col = T.mix(0.6, col, dirt, "MULTIPLY")
+    rough = T.maprange(m2, 0, 1, 0.55, 0.32)
+    nrm = T.bump(T.noise(T.mapping(P, (1, 1, 30)), 80.0, 2).outputs["Fac"], 0.08, 0.002)
+    return T.output(T.principled(base=col, rough=rough, normal=nrm, sheen=0.8, sheen_tint=(0.6, 0.7, 1.0),
+                                 aniso=0.4, spec=0.6))
 
 
 def mat_parquet():
+    """Versailles-style oak parquet in large squares with a diagonal lattice."""
     T = NT("parquet")
     P = T.coord("Object")
     xyz = T.sep(P)
-    br = T.n("ShaderNodeTexBrick", inp={"Color1": (0.22, 0.11, 0.045), "Color2": (0.3, 0.16, 0.07),
-                                        "Mortar": (0.05, 0.025, 0.01), "Scale": 1.0, "Mortar Size": 0.0015,
-                                        "Mortar Smooth": 0.1, "Brick Width": 0.62, "Row Height": 0.095, "Bias": 0.0})
-    br.offset = 0.37
-    T.feed(br.inputs["Vector"], T.comb(xyz[0], xyz[1]))
+    s = 1.1
+    fu = T.math("FRACT", T.math("DIVIDE", xyz[0], s))
+    fv = T.math("FRACT", T.math("DIVIDE", xyz[1], s))
+    d1 = T.math("ABSOLUTE", T.math("SUBTRACT", fu, fv))
+    d2 = T.math("ABSOLUTE", T.math("SUBTRACT", T.math("ADD", fu, fv), 1.0))
+    border = T.math("LESS_THAN", T.math("MINIMUM", T.math("MINIMUM", fu, fv),
+                                        T.math("MINIMUM", T.math("SUBTRACT", 1.0, fu), T.math("SUBTRACT", 1.0, fv))), 0.04)
+    lattice = T.math("LESS_THAN", T.math("MINIMUM", d1, d2), 0.05)
+    seam = T.math("MAXIMUM", border, lattice)
+    dir_ = T.math("GREATER_THAN", T.math("SINE", T.math("MULTIPLY", T.math("ADD", xyz[0], xyz[1]), 9.0)), 0.0)
     wv = T.n("ShaderNodeTexWave", inp={"Scale": 14.0, "Distortion": 6.0, "Detail": 3.0})
     T.feed(wv.inputs["Vector"], T.mapping(P, (0.25, 4.0, 1.0)))
-    grain = T.ramp(wv.outputs["Fac"], [(0.2, (0.75, 0.75, 0.75)), (0.8, (1.0, 1.0, 1.0))])
-    col = T.mix(1.0, br.outputs["Color"], grain, "MULTIPLY")
-    nrm = T.bump(br.outputs["Fac"], 0.3, 0.003, None, invert=True)
-    rough = T.maprange(T.noise(P, 1.0, 5).outputs["Fac"], 0.3, 0.7, 0.16, 0.34)
-    return T.output(T.principled(base=col, rough=rough, normal=nrm, coat=0.35, coat_rough=0.12))
+    grain = T.ramp(wv.outputs["Fac"], [(0.2, (0.7, 0.7, 0.7)), (0.8, (1.0, 1.0, 1.0))])
+    base = T.mix(dir_, (0.26, 0.13, 0.05), (0.32, 0.17, 0.07))
+    base = T.mix(seam, base, (0.16, 0.075, 0.03))
+    col = T.mix(1.0, base, grain, "MULTIPLY")
+    gap = T.math("LESS_THAN", T.math("MINIMUM", T.math("ABSOLUTE", T.math("SUBTRACT", fu, 0.04)),
+                                     T.math("ABSOLUTE", T.math("SUBTRACT", d1, 0.05))), 0.002)
+    nrm = T.bump(gap, 0.3, 0.002, None, invert=True)
+    rough = T.maprange(T.noise(P, 1.0, 5).outputs["Fac"], 0.3, 0.7, 0.1, 0.25)
+    return T.output(T.principled(base=col, rough=rough, normal=nrm, coat=0.5, coat_rough=0.06))
 
 
-def mat_walnut():
-    T = NT("walnut")
+def mat_wood(name, c0, c1, coat=0.6):
+    T = NT(name)
     P = T.coord("Object")
-    wv = T.n("ShaderNodeTexWave", inp={"Scale": 6.0, "Distortion": 8.0, "Detail": 4.0})
-    T.feed(wv.inputs["Vector"], T.mapping(P, (3.0, 3.0, 0.3)))
-    col = T.ramp(wv.outputs["Fac"], [(0.2, (0.055, 0.025, 0.012)), (0.8, (0.11, 0.055, 0.025))])
-    dirt = T.ramp(T.ao(0.3), [(0.0, (0.5, 0.45, 0.4)), (0.9, (1, 1, 1))])
-    col = T.mix(0.8, col, dirt, "MULTIPLY")
+    wv = T.n("ShaderNodeTexWave", inp={"Scale": 7.0, "Distortion": 9.0, "Detail": 5.0})
+    T.feed(wv.inputs["Vector"], T.mapping(P, (3.0, 3.0, 0.35)))
+    col = T.ramp(wv.outputs["Fac"], [(0.15, c0), (0.85, c1)])
+    fig = T.noise(P, 18.0, 6, 0.6)
+    col = T.mix(T.maprange(fig.outputs["Fac"], 0.4, 0.7, 0.0, 0.25), col, mul(c1, 1.4))
+    dirt = T.ramp(T.ao(0.25), [(0.0, (0.55, 0.5, 0.45)), (0.9, (1, 1, 1))])
+    col = T.mix(0.7, col, dirt, "MULTIPLY")
     nrm = T.bevel(0.004)
-    return T.output(T.principled(base=col, rough=0.35, coat=0.5, coat_rough=0.15, normal=nrm))
+    return T.output(T.principled(base=col, rough=0.28, coat=coat, coat_rough=0.06, normal=nrm))
 
 
 def mat_marble():
@@ -2402,105 +2631,124 @@ def mat_marble():
     T.feed(wv.inputs["Vector"], P)
     vein = T.ramp(wv.outputs["Fac"], [(0.0, (0.35, 0.33, 0.32)), (0.06, (0.8, 0.79, 0.76)), (1.0, (0.86, 0.85, 0.82))])
     nrm = T.bevel(0.006)
-    return T.output(T.principled(base=vein, rough=0.12, coat=0.3, normal=nrm, sss=0.05))
+    return T.output(T.principled(base=vein, rough=0.1, coat=0.4, coat_rough=0.03, normal=nrm, sss=0.05))
 
 
-def mat_rug():
-    T = NT("rug")
+def mat_rug(name="rug"):
+    T = NT(name)
     P = T.coord("Object")
     xyz = T.sep(P)
-    ax = T.math("ABSOLUTE", T.math("DIVIDE", xyz[0], 3.2))
-    ay = T.math("ABSOLUTE", T.math("DIVIDE", xyz[1], 3.4))
+    hx = 3.0 if name == "rug" else 2.4
+    hy = 2.02 if name == "rug" else 1.7
+    ax = T.math("ABSOLUTE", T.math("DIVIDE", xyz[0], hx))
+    ay = T.math("ABSOLUTE", T.math("DIVIDE", xyz[1], hy))
     edge = T.math("MAXIMUM", ax, ay)
     r = T.math("SQRT", T.math("ADD", T.math("MULTIPLY", xyz[0], xyz[0]), T.math("MULTIPLY", xyz[1], xyz[1])))
-    field = (0.25, 0.025, 0.03)
-    navy = (0.015, 0.03, 0.12)
+    field = (0.012, 0.025, 0.11)
+    crimson = (0.22, 0.02, 0.03)
     gold = (0.55, 0.36, 0.1)
     ivory = (0.6, 0.52, 0.38)
-    pat = T.noise(T.mapping(P, (1, 1, 1)), 5.0, 8, 0.6, distortion=3.0)
-    flor = T.ramp(pat.outputs["Fac"], [(0.35, field), (0.5, (0.36, 0.06, 0.05)), (0.62, navy), (0.7, gold)])
+    pat = T.noise(P, 5.0, 8, 0.6, distortion=3.0)
+    flor = T.ramp(pat.outputs["Fac"], [(0.38, field), (0.52, (0.03, 0.05, 0.16)), (0.62, crimson), (0.7, gold)])
     col = flor
-    col = T.mix(T.math("GREATER_THAN", edge, 0.8), col, navy)
-    col = T.mix(T.math("MULTIPLY", T.math("GREATER_THAN", edge, 0.84), T.math("LESS_THAN", edge, 0.86)), col, gold)
-    col = T.mix(T.math("GREATER_THAN", edge, 0.95), col, ivory)
+    col = T.mix(T.math("GREATER_THAN", edge, 0.78), col, crimson)
+    bord = T.ramp(pat.outputs["Fac"], [(0.4, crimson), (0.6, gold), (0.7, ivory)])
+    col = T.mix(T.math("MULTIPLY", T.math("GREATER_THAN", edge, 0.82), T.math("LESS_THAN", edge, 0.92)), col, bord)
+    col = T.mix(T.math("MULTIPLY", T.math("GREATER_THAN", edge, 0.8), T.math("LESS_THAN", edge, 0.815)), col, gold)
+    col = T.mix(T.math("GREATER_THAN", edge, 0.96), col, ivory)
     ang = T.math("ARCTAN2", xyz[1], xyz[0])
     lobe = T.math("ADD", 0.95, T.math("MULTIPLY", 0.22, T.math("COSINE", T.math("MULTIPLY", ang, 8.0))))
-    med = T.math("LESS_THAN", r, lobe)
-    inner = T.ramp(pat.outputs["Fac"], [(0.35, navy), (0.55, (0.03, 0.06, 0.2)), (0.66, gold), (0.75, ivory)])
-    col = T.mix(med, col, inner)
-    rim = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("SUBTRACT", r, lobe)), 0.04)
-    col = T.mix(rim, col, gold)
+    inner = T.ramp(pat.outputs["Fac"], [(0.35, crimson), (0.55, (0.3, 0.04, 0.04)), (0.66, gold), (0.75, ivory)])
+    col = T.mix(T.math("LESS_THAN", r, lobe), col, inner)
+    col = T.mix(T.math("LESS_THAN", T.math("ABSOLUTE", T.math("SUBTRACT", r, lobe)), 0.04), col, gold)
     col = T.mix(T.math("LESS_THAN", r, T.math("MULTIPLY", lobe, 0.32)), col, field)
-    fib = T.noise(P, 400.0, 3)
-    nrm = T.bump(fib.outputs["Fac"], 0.4, 0.002)
+    nrm = T.bump(T.noise(P, 400.0, 3).outputs["Fac"], 0.4, 0.002)
     return T.output(T.principled(base=col, rough=0.95, normal=nrm, sheen=0.6))
 
 
-def mat_ruled():
-    T = NT("ruled")
+def mat_leather(name, base, tufted=False):
+    T = NT(name)
     P = T.coord("Object")
-    xyz = T.sep(P)
-    dv = xyz[0]                                    # distance from the top edge toward the reader (+world X)
-    du = xyz[1]                                    # distance from the page's left edge
-    fr = T.math("FRACT", T.math("DIVIDE", dv, 0.0081))
-    line = T.math("MULTIPLY", T.math("LESS_THAN", fr, 0.09), T.math("GREATER_THAN", dv, 0.028))
-    paper = (0.8, 0.79, 0.76)
-    col = T.mix(T.math("MULTIPLY", line, 0.65), paper, (0.28, 0.42, 0.72))
-    marg = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("SUBTRACT", du, 0.018)), 0.0004)
-    col = T.mix(marg, col, (0.75, 0.15, 0.15))
-    head = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("SUBTRACT", dv, 0.024)), 0.0004)
-    col = T.mix(head, col, (0.75, 0.15, 0.15))
-    return T.output(T.principled(base=col, rough=0.8, sss=0.05))
+    n = T.noise(P, 30.0, 8, 0.6)
+    col = T.ramp(n.outputs["Fac"], [(0.3, mul(base, 0.7)), (0.7, mul(base, 1.2))])
+    nrm = T.bump(T.noise(P, 300.0, 4).outputs["Fac"], 0.15, 0.001)
+    if tufted:
+        xyz = T.sep(P)
+        # diamond button tufting
+        a = T.math("ADD", T.math("ADD", xyz[0], xyz[1]), xyz[2])
+        b = T.math("SUBTRACT", T.math("ADD", xyz[0], xyz[1]), xyz[2])
+        fa = T.math("ABSOLUTE", T.math("SUBTRACT", T.math("FRACT", T.math("DIVIDE", a, 0.16)), 0.5))
+        fb = T.math("ABSOLUTE", T.math("SUBTRACT", T.math("FRACT", T.math("DIVIDE", b, 0.16)), 0.5))
+        pillow = T.math("MULTIPLY", fa, fb)
+        nrm = T.bump(pillow, 1.0, 0.04, nrm, invert=True)
+        btn = T.math("LESS_THAN", T.math("ADD", fa, fb), 0.15)
+        col = T.mix(T.maprange(pillow, 0.0, 0.06, 0.6, 0.0), col, mul(base, 0.35))
+        col = T.mix(btn, col, mul(base, 0.5))
+    return T.output(T.principled(base=col, rough=0.38, coat=0.3, coat_rough=0.2, normal=nrm, sheen=0.2))
 
 
-def mat_tile():
-    T = NT("tile")
-    P = T.coord("Object")
-    xyz = T.sep(P)
-    uv = T.comb(T.math("ADD", xyz[0], xyz[1]), xyz[2])
-    br = T.n("ShaderNodeTexBrick", inp={"Color1": (0.66, 0.6, 0.5), "Color2": (0.7, 0.64, 0.54),
-                                        "Mortar": (0.5, 0.48, 0.44), "Scale": 1.0, "Mortar Size": 0.002,
-                                        "Brick Width": 0.3, "Row Height": 0.15, "Bias": 0.0})
-    br.offset = 0.0
-    T.feed(br.inputs["Vector"], uv)
-    v = T.voronoi(T.mapping(uv, (1.0, 1.0, 1.0)), 9.0)
-    leaf = T.math("LESS_THAN", v.outputs["Distance"], 0.13)
-    vein = T.noise(uv, 30.0, 4)
-    leafc = T.mix(T.maprange(vein.outputs["Fac"], 0.4, 0.6, 0, 1), (0.16, 0.08, 0.04), (0.3, 0.18, 0.1))
-    col = T.mix(leaf, br.outputs["Color"], leafc)
-    nrm = T.bump(br.outputs["Fac"], 0.3, 0.002, None, invert=True)
-    return T.output(T.principled(base=col, rough=0.25, coat=0.5, normal=nrm))
-
-
-def mat_painting(name, land=False):
+def mat_painting(name, kind="portrait"):
     T = NT(name)
     P = T.coord("Object")
     xyz = T.sep(P)
     n = T.noise(P, 3.0, 8, 0.65, distortion=1.5)
     hx = T.math("ADD", xyz[0], xyz[1])
-    if land:
-        sky = T.mix(T.maprange(xyz[2], -0.1, 0.5, 0, 1), (0.35, 0.3, 0.2), (0.25, 0.3, 0.38))
-        ground = T.ramp(n.outputs["Fac"], [(0.3, (0.05, 0.06, 0.02)), (0.7, (0.16, 0.13, 0.05))])
-        col = T.mix(T.math("GREATER_THAN", T.math("ADD", xyz[2], T.math("MULTIPLY", n.outputs["Fac"], 0.25)), 0.05),
-                    ground, sky)
-    else:
-        dz = T.math("MULTIPLY", T.math("SUBTRACT", xyz[2], 0.2), 0.8)
-        r = T.math("SQRT", T.math("ADD", T.math("MULTIPLY", hx, hx), T.math("MULTIPLY", dz, dz)))
-        shoulders = T.math("LESS_THAN", T.math("ADD", T.math("ABSOLUTE", hx), T.math("MULTIPLY", xyz[2], 0.9)), 0.28)
-        bg = T.ramp(n.outputs["Fac"], [(0.3, (0.02, 0.015, 0.01)), (0.7, (0.08, 0.05, 0.025))])
-        face = T.mix(T.maprange(n.outputs["Fac"], 0.3, 0.7, 0, 1), (0.42, 0.28, 0.18), (0.55, 0.38, 0.25))
-        coat_ = T.mix(T.maprange(n.outputs["Fac"], 0.3, 0.7, 0, 1), (0.01, 0.015, 0.05), (0.03, 0.04, 0.1))
-        col = T.mix(T.math("LESS_THAN", r, 0.14), bg, face)
-        body = T.math("MULTIPLY", T.math("LESS_THAN", xyz[2], 0.02), shoulders)
-        col = T.mix(body, col, coat_)
-        collar = T.math("MULTIPLY", T.math("LESS_THAN", T.math("ABSOLUTE", hx), 0.06),
-                        T.math("MULTIPLY", T.math("LESS_THAN", xyz[2], 0.02), T.math("GREATER_THAN", xyz[2], -0.12)))
-        col = T.mix(collar, col, (0.6, 0.57, 0.5))
-        sash = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("ADD", hx, T.math("ADD", xyz[2], 0.15))), 0.03)
-        col = T.mix(T.math("MULTIPLY", sash, body), col, (0.03, 0.06, 0.3))
+    big = 1.35 if kind == "state" else 1.0
+    hxs = T.math("DIVIDE", hx, big)
+    zs = T.math("DIVIDE", xyz[2], big)
+    bg = T.ramp(n.outputs["Fac"], [(0.25, (0.02, 0.014, 0.01)), (0.55, (0.09, 0.06, 0.03)), (0.75, (0.16, 0.1, 0.04))])
+    if kind == "state":
+        drape = T.math("GREATER_THAN", T.math("ADD", hxs, T.math("MULTIPLY", zs, 0.25)), 0.22)
+        bg = T.mix(drape, bg, T.ramp(n.outputs["Fac"], [(0.3, (0.12, 0.01, 0.015)), (0.7, (0.3, 0.03, 0.03))]))
+    dz = T.math("MULTIPLY", T.math("SUBTRACT", zs, 0.28), 0.8)
+    r = T.math("SQRT", T.math("ADD", T.math("MULTIPLY", hxs, hxs), T.math("MULTIPLY", dz, dz)))
+    face = T.mix(T.maprange(n.outputs["Fac"], 0.3, 0.7, 0, 1), (0.3, 0.19, 0.12), (0.42, 0.28, 0.18))
+    coat_ = T.mix(T.maprange(n.outputs["Fac"], 0.3, 0.7, 0, 1), (0.006, 0.01, 0.04), (0.02, 0.03, 0.09))
+    col = T.mix(T.math("LESS_THAN", r, 0.1), bg, face)
+    body = T.math("MULTIPLY", T.math("LESS_THAN", zs, 0.17),
+                  T.math("LESS_THAN", T.math("ABSOLUTE", hxs), T.math("ADD", 0.15, T.math("MULTIPLY", T.math("SUBTRACT", 0.17, zs), 0.45))))
+    col = T.mix(body, col, coat_)
+    collar = T.math("MULTIPLY", T.math("LESS_THAN", T.math("ABSOLUTE", hxs), 0.035),
+                    T.math("MULTIPLY", T.math("LESS_THAN", zs, 0.17), T.math("GREATER_THAN", zs, 0.05)))
+    col = T.mix(collar, col, (0.62, 0.58, 0.5))
+    sash = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("ADD", hxs, T.math("SUBTRACT", zs, 0.02))), 0.03)
+    col = T.mix(T.math("MULTIPLY", sash, body), col, (0.03, 0.06, 0.32))
+    star = T.math("LESS_THAN", T.math("SQRT", T.math("ADD", T.math("MULTIPLY", T.math("ADD", hxs, 0.07), T.math("ADD", hxs, 0.07)),
+                                                     T.math("MULTIPLY", T.math("SUBTRACT", zs, 0.05), T.math("SUBTRACT", zs, 0.05)))), 0.02)
+    col = T.mix(star, col, (0.8, 0.6, 0.2))
     crack = T.voronoi(P, 120.0)
     nrm = T.bump(T.maprange(crack.outputs["Distance"], 0.0, 0.05, 0, 1), 0.15, 0.0005)
-    return T.output(T.principled(base=col, rough=0.35, coat=0.6, coat_rough=0.2, normal=nrm))
+    return T.output(T.principled(base=col, rough=0.55, coat=0.2, coat_rough=0.35, normal=nrm))
+
+
+def mat_landscape(name, seed=0.0):
+    """19th-century oil landscape: golden sky, distant hills, a river and dark trees."""
+    T = NT(name)
+    P = T.coord("Object")
+    xyz = T.sep(P)
+    hx = T.math("ADD", T.math("ADD", xyz[0], xyz[1]), seed)
+    z = xyz[2]
+    n = T.noise(P, 4.0, 8, 0.6, distortion=1.0)
+    sky = T.ramp(T.maprange(z, -0.05, 0.55, 0, 1), [(0.0, (0.75, 0.52, 0.22)), (0.45, (0.55, 0.45, 0.32)),
+                                                     (1.0, (0.18, 0.24, 0.32))])
+    cloud = T.noise(T.mapping(P, (1.0, 1.0, 3.0)), 3.0, 8, 0.6)
+    sky = T.mix(T.maprange(cloud.outputs["Fac"], 0.5, 0.7, 0, 0.6), sky, (0.82, 0.7, 0.5))
+    hills_h = T.math("ADD", -0.02, T.math("MULTIPLY", 0.12, T.math("SINE", T.math("ADD", T.math("MULTIPLY", hx, 4.0), 1.3))))
+    hills_h = T.math("ADD", hills_h, T.math("MULTIPLY", T.math("SUBTRACT", n.outputs["Fac"], 0.5), 0.15))
+    hills = T.math("LESS_THAN", z, hills_h)
+    col = T.mix(hills, sky, T.mix(T.maprange(z, -0.2, 0.1, 0, 1), (0.1, 0.12, 0.06), (0.32, 0.33, 0.3)))
+    ground = T.math("LESS_THAN", z, -0.12)
+    gcol = T.ramp(n.outputs["Fac"], [(0.3, (0.06, 0.05, 0.02)), (0.6, (0.17, 0.14, 0.05)), (0.8, (0.3, 0.24, 0.1))])
+    col = T.mix(ground, col, gcol)
+    river = T.math("MULTIPLY", ground, T.math("LESS_THAN", T.math("ABSOLUTE", T.math("ADD", hx, T.math("MULTIPLY", z, 1.2))), 0.06))
+    col = T.mix(river, col, T.mix(T.maprange(n.outputs["Fac"], 0.4, 0.6, 0, 1), (0.45, 0.4, 0.3), (0.7, 0.6, 0.4)))
+    trees = T.math("MULTIPLY", T.math("GREATER_THAN", hx, 0.25),
+                   T.math("LESS_THAN", z, T.math("ADD", 0.25, T.math("MULTIPLY", T.noise(P, 14.0, 6).outputs["Fac"], 0.2))))
+    col = T.mix(trees, col, (0.025, 0.03, 0.012))
+    crack = T.voronoi(P, 120.0)
+    nrm = T.bump(T.maprange(crack.outputs["Distance"], 0.0, 0.05, 0, 1), 0.15, 0.0005)
+    nrm = T.bump(T.noise(P, 90.0, 3).outputs["Fac"], 0.2, 0.001, nrm)
+    return T.output(T.principled(base=col, rough=0.5, coat=0.25, coat_rough=0.3, normal=nrm))
 
 
 def mat_globe():
@@ -2508,33 +2756,19 @@ def mat_globe():
     P = T.coord("Object")
     n = T.noise(P, 4.0, 8, 0.6, distortion=0.6)
     land = T.math("GREATER_THAN", n.outputs["Fac"], 0.53)
-    col = T.mix(land, (0.18, 0.27, 0.24), (0.5, 0.38, 0.18))
+    col = T.mix(land, (0.32, 0.36, 0.28), (0.55, 0.42, 0.22))
+    xyz = T.sep(P)
+    grid = T.math("LESS_THAN", T.math("ABSOLUTE", T.math("SINE", T.math("MULTIPLY", xyz[2], 40.0))), 0.04)
+    col = T.mix(T.math("MULTIPLY", grid, 0.5), col, (0.2, 0.15, 0.1))
     return T.output(T.principled(base=col, rough=0.3, coat=0.7))
 
 
-def mat_photo(name, kind):
-    T = NT(name)
+def mat_photo_flood():
+    T = NT("photo_flood")
     P = T.coord("Object")
-    xyz = T.sep(P)
-    n = T.noise(P, 80.0 if kind == "strip" else 25.0, 8, 0.65, distortion=1.0)
-    if kind == "strip":
-        # photo-booth strip: white border, softly lit frames (no recognisable faces)
-        fr = T.math("FRACT", T.math("DIVIDE", xyz[2], 0.05))
-        inside = T.math("MULTIPLY", T.math("GREATER_THAN", fr, 0.08), T.math("LESS_THAN", fr, 0.92))
-        pic = T.ramp(n.outputs["Fac"], [(0.3, (0.06, 0.07, 0.12)), (0.55, (0.5, 0.45, 0.42)), (0.8, (0.8, 0.8, 0.82))])
-        col = T.mix(inside, (0.85, 0.85, 0.84), pic)
-    else:
-        col = T.ramp(n.outputs["Fac"], [(0.3, (0.18, 0.2, 0.2)), (0.5, (0.35, 0.33, 0.27)), (0.7, (0.5, 0.55, 0.6))])
+    n = T.noise(P, 25.0, 8, 0.65, distortion=1.0)
+    col = T.ramp(n.outputs["Fac"], [(0.3, (0.18, 0.2, 0.2)), (0.5, (0.35, 0.33, 0.27)), (0.7, (0.5, 0.55, 0.6))])
     return T.output(T.principled(base=col, rough=0.25, coat=0.4))
-
-
-def mat_label():
-    T = NT("label")
-    P = T.coord("Object")
-    xyz = T.sep(P)
-    band = T.math("GREATER_THAN", T.math("SINE", T.math("MULTIPLY", xyz[2], 120.0)), 0.5)
-    col = T.mix(band, (0.9, 0.62, 0.05), (0.85, 0.82, 0.75))
-    return T.output(T.principled(base=col, rough=0.3, coat=0.5))
 
 
 def mat_emit(name, color, strength, base=(1, 1, 1)):
@@ -2558,62 +2792,76 @@ def mat_fire():
     return T.output(mx)
 
 
+def mat_lamp_green():
+    T = NT("lamp_green")
+    p = T.principled(base=(0.02, 0.2, 0.06), rough=0.08, coat=1.0, coat_rough=0.02, trans=0.35,
+                     emis=(0.15, 0.7, 0.2), emis_str=0.6)
+    return T.output(p)
+
+
+def mat_standard():
+    """Presidential standard: royal blue, gold border and a gold sun disc."""
+    T = NT("flag_standard")
+    g = T.sep(T.coord("Generated"))
+    blue = (0.008, 0.03, 0.2)
+    gold = (0.8, 0.52, 0.12)
+    bx = T.math("MINIMUM", T.math("MINIMUM", g[1], T.math("SUBTRACT", 1.0, g[1])),
+                T.math("MINIMUM", g[2], T.math("SUBTRACT", 1.0, g[2])))
+    col = T.mix(T.math("LESS_THAN", bx, 0.06), blue, gold)
+    dx = T.math("SUBTRACT", g[1], 0.5)
+    dz = T.math("SUBTRACT", g[2], 0.55)
+    d = T.math("SQRT", T.math("ADD", T.math("MULTIPLY", dx, dx), T.math("MULTIPLY", dz, dz)))
+    ang = T.math("ARCTAN2", dz, dx)
+    rays = T.math("LESS_THAN", d, T.math("ADD", 0.16, T.math("MULTIPLY", 0.05, T.math("COSINE", T.math("MULTIPLY", ang, 16.0)))))
+    col = T.mix(rays, col, gold)
+    nrm = T.bump(T.noise(T.coord("Object"), 220.0, 2).outputs["Fac"], 0.1, 0.002)
+    return T.output(T.principled(base=col, rough=0.6, sss=0.2, normal=nrm, sheen=0.6))
+
+
 def build_interior_materials():
     M = {}
     M["clear_glass"] = mat_plain("clear_glass", (0.95, 0.97, 0.96), rough=0.0, trans=1.0, var=0.0, bump=0.01,
                                  scale=3.0, ior=1.5)
-    M["plaster_wall"] = mat_wall_stripe()
-    M["plaster_white"] = mat_simple("plaster_white", (0.78, 0.75, 0.68), 0.7, var=0.04)
+    M["plaster_wall"] = mat_damask()
+    M["paint_ivory"] = mat_plain("paint_ivory", (0.72, 0.68, 0.58), rough=0.4, var=0.03, coat=0.15)
     M["parquet"] = mat_parquet()
-    M["walnut"] = mat_walnut()
+    M["mahogany"] = mat_wood("mahogany", (0.06, 0.016, 0.008), (0.16, 0.05, 0.02))
+    M["walnut"] = M["mahogany"]
     M["marble"] = mat_marble()
     M["mirror"] = mat_plain("mirror", (0.8, 0.8, 0.78), rough=0.02, metal=1.0, var=0.0)
     M["velvet"] = mat_plain("velvet", (0.012, 0.03, 0.17), rough=0.75, sheen=1.0, var=0.15, scale=8.0, bump=0.05)
-    M["rug"] = mat_rug()
+    M["silk_seat"] = mat_plain("silk_seat", (0.02, 0.05, 0.22), rough=0.35, sheen=0.9, var=0.12, scale=20.0)
+    M["fringe"] = mat_plain("fringe", (0.8, 0.55, 0.18), rough=0.45, metal=0.6, var=0.25, scale=200.0, bump=0.4)
+    M["rug"] = mat_rug("rug")
+    M["rug2"] = mat_rug("rug2")
     M["candle"] = mat_plain("candle", (0.85, 0.82, 0.72), rough=0.4, sss=0.3)
     M["bulb"] = mat_emit("bulb", (1.0, 0.75, 0.45), 18.0)
-    M["led"] = mat_emit("led", (1.0, 0.9, 0.75), 30.0)
-    M["crystal"] = mat_plain("crystal", (1, 1, 1), rough=0.0, trans=1.0, var=0.0, ior=1.6)
+    M["crystal"] = mat_plain("crystal", (1, 1, 1), rough=0.0, trans=1.0, var=0.0, ior=1.7)
     M["soot"] = mat_plain("soot", (0.015, 0.012, 0.01), rough=0.9)
     M["fire"] = mat_fire()
-    for nm, c in (("book_red", (0.18, 0.02, 0.02)), ("book_green", (0.02, 0.08, 0.03)), ("book_navy", (0.01, 0.02, 0.08)),
-                  ("book_tan", (0.3, 0.17, 0.07))):
-        M[nm] = mat_plain(nm, c, rough=0.55, var=0.25, scale=6.0, bump=0.08, coat=0.1)
+    for nm, c in (("book_red", (0.16, 0.015, 0.02)), ("book_green", (0.02, 0.07, 0.03)), ("book_navy", (0.01, 0.018, 0.08)),
+                  ("book_tan", (0.28, 0.15, 0.06))):
+        M[nm] = mat_plain(nm, c, rough=0.45, var=0.25, scale=6.0, bump=0.08, coat=0.2)
     M["painting"] = mat_painting("painting")
-    M["painting_land"] = mat_painting("painting_land", land=True)
+    M["painting_state"] = mat_painting("painting_state", "state")
+    M["painting_land"] = mat_landscape("painting_land", 0.0)
+    M["painting_land2"] = mat_landscape("painting_land2", 1.7)
     M["globe"] = mat_globe()
-    M["desk_white"] = mat_plain("desk_white", (0.74, 0.73, 0.69), rough=0.35, var=0.05, scale=12.0, coat=0.2)
-    M["tile"] = mat_tile()
-    M["poster_paper"] = mat_plain("poster_paper", (0.86, 0.86, 0.85), rough=0.35, var=0.02)
-    M["tape"] = mat_plain("tape", (0.66, 0.6, 0.47), rough=0.6, var=0.08, sss=0.1)
+    M["leather_green"] = mat_leather("leather_green", (0.02, 0.08, 0.035))
+    M["leather_blue"] = mat_leather("leather_blue", (0.01, 0.025, 0.12))
+    M["leather_red"] = mat_leather("leather_red", (0.14, 0.015, 0.02))
+    M["leather_tufted"] = mat_leather("leather_tufted", (0.012, 0.03, 0.15), tufted=True)
+    M["blotting"] = mat_plain("blotting", (0.5, 0.48, 0.42), rough=0.95, var=0.06, scale=20.0)
+    M["parchment"] = mat_plain("parchment", (0.78, 0.72, 0.58), rough=0.85, var=0.08, scale=25.0, sss=0.05)
     M["paper"] = mat_plain("paper", (0.82, 0.8, 0.74), rough=0.8, var=0.03, sss=0.05)
-    M["ruled"] = mat_ruled()
-    M["ink_gray"] = mat_plain("ink_gray", (0.22, 0.22, 0.23), rough=0.6, var=0.0)
+    M["ink_gray"] = mat_plain("ink_gray", (0.2, 0.2, 0.21), rough=0.6, var=0.0)
     M["ink_dark"] = mat_plain("ink_dark", (0.02, 0.02, 0.025), rough=0.5, var=0.0)
     M["ink_blue"] = mat_plain("ink_blue", (0.006, 0.012, 0.16), rough=0.35, var=0.1)
-    M["plastic_black"] = mat_plain("plastic_black", (0.012, 0.012, 0.013), rough=0.32, coat=0.2)
-    M["plastic_white"] = mat_plain("plastic_white", (0.8, 0.8, 0.78), rough=0.3, sss=0.1)
-    M["plastic_orange"] = mat_plain("plastic_orange", (0.85, 0.22, 0.01), rough=0.25, coat=0.4)
-    M["plastic_red"] = mat_plain("plastic_red", (0.55, 0.02, 0.02), rough=0.25, coat=0.5)
-    M["plastic_blue"] = mat_plain("plastic_blue", (0.02, 0.06, 0.4), rough=0.12, coat=0.5, trans=0.3)
-    M["acrylic"] = mat_plain("acrylic", (0.9, 0.95, 1.0), rough=0.02, trans=1.0, var=0.0, ior=1.49)
-    M["cloth_blue"] = mat_plain("cloth_blue", (0.04, 0.32, 0.6), rough=0.9, sheen=0.8, var=0.12, scale=20.0, bump=0.1)
-    M["book_blue"] = mat_plain("book_blue", (0.18, 0.48, 0.72), rough=0.55, var=0.06)
-    M["book_teal"] = mat_plain("book_teal", (0.1, 0.42, 0.55), rough=0.55, var=0.06)
-    M["label_white"] = mat_plain("label_white", (0.85, 0.85, 0.82), rough=0.4)
-    M["ceramic"] = mat_plain("ceramic", (0.52, 0.42, 0.28), rough=0.25, coat=0.7, var=0.15, scale=15.0, bump=0.05)
-    M["ceramic_brown"] = mat_plain("ceramic_brown", (0.1, 0.045, 0.02), rough=0.2, coat=0.7)
-    M["photo"] = mat_photo("photo", "strip")
-    M["photo_flood"] = mat_photo("photo_flood", "flood")
-    M["label"] = mat_label()
-    M["yellow"] = mat_plain("yellow", (0.85, 0.6, 0.02), rough=0.3, coat=0.4)
-    M["green"] = mat_plain("green", (0.08, 0.45, 0.06), rough=0.3, coat=0.4)
-    M["wood_light"] = mat_plain("wood_light", (0.55, 0.38, 0.22), rough=0.6)
-    for nm, c in (("pt_alkali", (0.85, 0.38, 0.3)), ("pt_alkaline", (0.9, 0.62, 0.3)), ("pt_trans", (0.88, 0.75, 0.45)),
-                  ("pt_post", (0.6, 0.75, 0.6)), ("pt_metalloid", (0.55, 0.7, 0.55)), ("pt_nonmetal", (0.55, 0.78, 0.4)),
-                  ("pt_halogen", (0.5, 0.75, 0.85)), ("pt_noble", (0.65, 0.6, 0.85)), ("pt_lanth", (0.85, 0.5, 0.6)),
-                  ("pt_actin", (0.9, 0.62, 0.72))):
-        M[nm] = mat_plain(nm, c, rough=0.35, var=0.0)
+    M["lacquer"] = mat_plain("lacquer", (0.008, 0.008, 0.01), rough=0.08, coat=1.0, var=0.0)
+    M["quill"] = mat_plain("quill", (0.8, 0.78, 0.72), rough=0.7, sss=0.2, sheen=0.5, var=0.1)
+    M["lamp_green"] = mat_lamp_green()
+    M["photo_flood"] = mat_photo_flood()
+    M["flag_standard"] = mat_standard()
     return M
 
 
@@ -2625,12 +2873,6 @@ def find_font_kind(kind):
                  "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf",
                  "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
                  "/usr/share/fonts/truetype/freefont/FreeSerifItalic.ttf"],
-        "sans": ["C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
-                 "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
-        "sans_bold": ["C:/Windows/Fonts/arialbd.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-                      "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-                      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
         "bold": ["C:/Windows/Fonts/timesbd.ttf", "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
                  "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"],
     }
@@ -2698,16 +2940,16 @@ def add_camera_look(coll, name, loc, target, lens):
 
 
 def _desk_pt(u, v, z):
-    return tuple(Matrix.Translation((ROOM[0] + 0.72, DESK_Y, FLOOR_Z)) @ RZ(pi / 2) @ Vector((u, v, z)))
+    return tuple(Matrix.Translation((DESK_C[0], DESK_C[1], FLOOR_Z)) @ RZ(-pi / 2) @ Vector((u, v, z)))
 
 
 STUDY_CAMS = {
-    # wide view of the President's Study: windows, drapes, desk on the west wall
-    "study": ((-13.35, -3.65, PN0 + 1.75), (-21.6, -10.6, PN0 + 1.55), 16),
-    # closer: the desk on the west wall with the sunlit front windows
-    "office": ((-16.2, -4.6, PN0 + 1.65), (-23.4, -10.2, PN0 + 1.35), 18),
-    # the desk itself, seen from the sitter's eye like the reference photo
-    "desk": (_desk_pt(0.05, -0.56, DESK_TOP + 0.74), _desk_pt(0.0, 0.45, DESK_TOP + 0.16), 19),
+    # the whole Presidential Office from beside the grand doors
+    "study": ((-13.25, -5.6, PN0 + 1.75), (-22.6, -9.0, PN0 + 1.6), 15),
+    # the President's desk from the visitors' side: portrait, flags and chair behind
+    "desk": ((-17.9, -7.45, PN0 + 1.78), (-22.4, -7.6, PN0 + 1.45), 24),
+    # the desktop from the President's seat: the letter with the handwritten answer
+    "desktop": (_desk_pt(0.0, -0.62, DESK_H + 0.46), _desk_pt(-0.02, -0.1, DESK_H), 32),
 }
 
 
@@ -2831,7 +3073,7 @@ def main():
     M = build_materials()
     print("[RandBosara] palace")
     build_palace()
-    print("[RandBosara] interior: the President's Study")
+    print("[RandBosara] interior: the Presidential Office")
     build_interior()
     print("[RandBosara] garden")
     build_garden()
@@ -2860,8 +3102,8 @@ def main():
         "portico": add_camera(colls["Cameras"], "CAM_Portico", (-15.0, -42.0, 1.7), (-2.0, -18.0), 22, 0.25),
     }
     cams["study"] = add_camera_look(colls["Cameras"], "CAM_Study", *STUDY_CAMS["study"])
-    cams["office"] = add_camera_look(colls["Cameras"], "CAM_Office", *STUDY_CAMS["office"])
     cams["desk"] = add_camera_look(colls["Cameras"], "CAM_Desk", *STUDY_CAMS["desk"])
+    cams["desktop"] = add_camera_look(colls["Cameras"], "CAM_Desktop", *STUDY_CAMS["desktop"])
     sc.camera = cams["hero"]
     setup_render(sc, int(opts["samples"]), opts["res"])
 
@@ -2883,7 +3125,7 @@ def main():
             sc.view_settings.exposure = EXPOSURE.get(key, -0.5)
             rw = int(opts["res"].lower().split("x")[0])
             rh = int(opts["res"].lower().split("x")[1])
-            sc.render.resolution_x, sc.render.resolution_y = (rw, int(rw * 0.75)) if key == "desk" else (rw, rh)
+            sc.render.resolution_x, sc.render.resolution_y = (rw, int(rw * 0.75)) if key == "desktop" else (rw, rh)
             sc.render.filepath = os.path.join(outdir, "randbosara_%s.png" % key)
             print("[RandBosara] rendering", key)
             bpy.ops.render.render(write_still=True)
