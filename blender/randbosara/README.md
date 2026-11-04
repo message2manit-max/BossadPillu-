@@ -22,11 +22,34 @@ image textures.
   rising damp, lichen), glazed blue tiles with a clear coat, Georgian sash windows (some lit from
   within), a low golden-hour sun, and level "architectural photography" cameras.
 
+## Inside: the President's Study
+
+The study is a real room carved out of the main floor at the west end of the main block. Its three
+front windows and the west window are glazed right through, so the low sun and the garden are
+visible from inside.
+
+- **The room:** a 6.2 m high study.
+  - parquet floor, walnut wainscoting, and yellow Regency-stripe walls
+  - a plaster cornice, a beamed ceiling and a brass chandelier
+  - royal-blue velvet drapes, and a marble fireplace with a fire and a gilt mirror
+  - a bookcase, portraits, a globe, the RandBosara flag and a medallion rug
+- **The desk:** recreated from the reference photo of the student's desk.
+  - a white desk, a tiled strip and a periodic-table poster
+  - a black LED desk lamp, the mug with photo strips, and a souvenir tower
+  - a pocket dictionary with coins, an orange bottle, a highlighter, a pencil, glue, a blue
+    cloth, a ruler and a tape roll
+  - a stack of notebooks, a glasses case, an eraser and a green tin
+  - the open textbook ("Causes", "Punjab Floods 2025: A Case Study"), and the ruled notebook
+    with the handwritten answer in blue ink
+- **Interior cameras:** `CAM_Study` (the whole room), `CAM_Office` (the desk wall with the
+  windows) and `CAM_Desk` (a 4:3 seated view, like the photo).
+
 ## Run it
 
 **In Blender (4.2 or later, including 5.x):** open the *Scripting* workspace, open the script,
 then click **Run Script**. The build takes about 10 s. Press **F12** to render the active
-camera. The cameras are `CAM_Hero`, `CAM_Gate`, `CAM_Fountain`, `CAM_Portico` and `CAM_Aerial`.
+camera. The cameras are `CAM_Hero`, `CAM_Gate`, `CAM_Fountain`, `CAM_Portico`, `CAM_Aerial`,
+`CAM_Study`, `CAM_Office` and `CAM_Desk`.
 
 **Headless:**
 
@@ -34,7 +57,7 @@ camera. The cameras are `CAM_Hero`, `CAM_Gate`, `CAM_Fountain`, `CAM_Portico` an
 blender -b -P randbosara_presidential_house.py -- \
     --save randbosara_presidential_house.blend \
     --render renders --samples 128 --res 1920x1080 \
-    --cams hero,gate,fountain,portico,aerial
+    --cams hero,gate,fountain,portico,aerial,study,office,desk
 ```
 
 **Tweaks:** set `SUN_ELEVATION` and `SUN_ROTATION` at the top of the script to change the time
