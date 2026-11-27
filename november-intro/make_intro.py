@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pixel-art intro video: "November : Blessed by Foundation" (v2, calm edition).
+"""Pixel-art intro video: "November : Blessed by Foundation" (v3, horse edition).
 
 Renders november_intro.mp4 (1920x1080, 30 fps, ~32 s) next to this script.
-Everything (art, font, pixel character, kalimba sound effects) is generated
+Everything (art, font, the stunt horse, kalimba sound effects) is generated
 here; only numpy, Pillow and ffmpeg are needed.
 
-    python3 make_intro.py                      # full video
+    python3 make_intro.py                            # full video
     python3 make_intro.py --preview 5,9,30 out.png   # contact sheet of frames
 """
 import math
@@ -51,6 +51,19 @@ def clamp(v, lo=0.0, hi=1.0):
 def ease_out(u):
     u = clamp(u)
     return 1 - (1 - u) ** 2
+
+
+def env(t, start, up, hold, down):
+    """Smooth 0->1->0 envelope for stunts."""
+    if t < start or t > start + up + hold + down:
+        return 0.0
+    if t < start + up:
+        u = (t - start) / up
+    elif t < start + up + hold:
+        return 1.0
+    else:
+        u = 1 - (t - start - up - hold) / down
+    return u * u * (3 - 2 * u)
 
 
 def gradient(a, colors, y0, y1, sharp=3.0):
@@ -238,66 +251,305 @@ def lower_third(img, name, t):
 
 
 # ==========================================================================
-# The pixel "me": short hair, festive mustard kurta with maroon trim
+# The big pixel horse: a little bone rig drawn as crisp polygons + outline
+# Local units: x forward (horse faces right), y down, hooves on y=0.
 # ==========================================================================
-KID_PAL = {"o": (42, 26, 34), "H": (30, 22, 28), "h": (78, 62, 70), "S": (204, 146, 104), "s": (170, 112, 80),
-           "E": (34, 22, 28), "m": (160, 74, 66), "K": (238, 178, 54), "k": (202, 138, 38), "T": (178, 42, 66),
-           "G": (255, 232, 140), "P": (244, 238, 226), "p": (206, 198, 186), "B": (122, 68, 38),
-           "O": (242, 130, 34), "Q": (255, 172, 74)}
-HEAD = ["...oooooo...", "..oHHHHhHo..", ".oHHHhhHHHo.", ".oHHHHHHHHo.", ".oHSSHSSSHo.",
-        ".oSSESSESSo.", ".oSSSSSSSSo.", ".osSSmmSSso.", "..osSSSSso..", "...ooSSoo..."]
-BODY = {
-    "side": ["..oKKTTKKo..", ".oKKKTGKKKo.", "oKoKKTTKKoKo", "oKoKKTGKKoKo", "oSoKKKTKKoSo",
-             ".ooKKKKKKoo.", "..oKKKKKKo..", "..okKKKKko..", "..oTTTTTTo.."],
-    "fold": ["..oKKTTKKo..", ".oKKKTGKKKo.", ".oKKKSSKKKo.", ".oKKKssKKKo.", ".oKKKTTKKKo.",
-             "..oKKKKKKo..", "..oKKKKKKo..", "..okKKKKko..", "..oTTTTTTo.."],
-    "up": ["..oKKTTKKo..", ".oKKKTGKKKo.", "..oKKTTKKo..", "..oKKTGKKo..", "..oKKKTKKo..",
-           "..oKKKKKKo..", "..oKKKKKKo..", "..okKKKKko..", "..oTTTTTTo.."],
-}
-LEGS = {"idle": ["..oPPooPPo..", "..oPPooPPo..", "..oPpooPpo..", "..oBBooBBo..", "..oooooooo.."],
-        "walk": ["..oPPooPPo..", ".oPPo..oPPo.", ".oPpo..oPpo.", ".oBBo..oBBo.", ".oooo..oooo."]}
-ARM_UP = [  # (pixels K, pixels S, outline) in padded 14-wide coords, right arm; two wave frames
-    ([(11, 10), (12, 9)], [(12, 8), (12, 7)], [(13, 9), (13, 8), (13, 7), (12, 6)]),
-    ([(11, 10), (12, 9)], [(13, 8), (13, 7)], [(14, 8), (14, 7), (13, 6), (12, 8)]),
-]
+HS, HC, HOX, HOY = 1.35, 140, 68, 124  # scale, sprite canvas size, canvas position of the local origin
+COAT, COAT_SH, COAT_HL = (184, 106, 58), (138, 74, 42), (218, 146, 90)
+MANE, MANE_HL, HOOF, WHITE, WHITE_SH = (58, 34, 26), (102, 64, 46), (46, 34, 32), (244, 236, 222), (204, 194, 182)
+MUZ, EYEC, HOUT = (150, 86, 54), (22, 14, 14), (40, 22, 18)
+CLOTH, CLOTH_SH, HGOLD = (168, 36, 62), (126, 24, 46), (255, 206, 84)
+LEG_ROOT = {"ff": (7.5, -20.0), "hf": (-11.5, -21.0), "hn": (-10.0, -21.0), "fn": (9.0, -20.0)}
+LEG_LEN = {"f": (9.0, 9.0), "h": (9.0, 10.0)}
+LEG_W = {"f": (4.2, 3.0, 2.6, 2.2), "h": (5.6, 3.2, 2.7, 2.2)}
+SOCKS = {"fn", "hf"}
+NB, NT = (10.0, -29.0), (17.0, -41.0)  # neck base / neck top (head pivot)
+MOVES = {"diwali": ("gallop", -40, 62, -0.3, 2.3), "kids": ("gallop", -40, 62, -0.3, 2.3),
+         "chhath": ("walk", -40, 46, -0.3, 2.6), "guru": ("walk", -40, 46, -0.3, 2.6),
+         "sport": ("gallop", -44, 46, -0.3, 2.2)}
+STRIDE = {"gallop": 30.0, "walk": 18.0}
+BEATS = {"gallop": (0.0, 0.1, 0.45, 0.57), "walk": (0.0, 0.25, 0.5, 0.75)}
 
 
-def kid_walk(t, x_end=52, t0=-0.3, dur=2.0):
+def rot_about(p, c, a):
+    """Rotate point p about c by a radians, counter-clockwise on screen (nose-up for the horse)."""
+    x, y = p[0] - c[0], p[1] - c[1]
+    return (c[0] + x * math.cos(a) + y * math.sin(a), c[1] - x * math.sin(a) + y * math.cos(a))
+
+
+def quad(p0, p1, w0, w1):
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    L = math.hypot(dx, dy) or 1
+    nx, ny = -dy / L, dx / L
+    return [(p0[0] + nx * w0 / 2, p0[1] + ny * w0 / 2), (p1[0] + nx * w1 / 2, p1[1] + ny * w1 / 2),
+            (p1[0] - nx * w1 / 2, p1[1] - ny * w1 / 2), (p0[0] - nx * w0 / 2, p0[1] - ny * w0 / 2)]
+
+
+def ellipse_pts(cx, cy, rx, ry, n=28):
+    return [(cx + rx * math.cos(2 * math.pi * k / n), cy + ry * math.sin(2 * math.pi * k / n)) for k in range(n)]
+
+
+def stand_pose(t):
+    return dict(dy=0.0, rot=0.0, piv=(0.0, 0.0), neck=0.05 * math.sin(t * 1.3), head=0.0,
+                tail=0.15 + 0.12 * math.sin(t * 1.7),
+                legs={"fn": (0.08, 0.0), "ff": (-0.05, 0.0), "hn": (-0.06, 0.0), "hf": (0.07, 0.0)},
+                blink=(t % 3.1) < 0.12, wink=False, ear=1.0 if (t % 4.3) < 0.2 else 0.0, t=t)
+
+
+def gait_pose(phi, t, kind="gallop"):
+    p = stand_pose(t)
+    p["legs"] = dict(p["legs"])
+    offs = dict(zip(("hn", "hf", "fn", "ff"), BEATS[kind])) if kind == "gallop" else \
+        {"hn": 0.0, "fn": 0.25, "hf": 0.5, "ff": 0.75}
+    A, K = (0.6, 1.4) if kind == "gallop" else (0.3, 0.8)
+    for k, o in offs.items():
+        th = 2 * math.pi * (phi + o)
+        flex = K * max(0.0, math.cos(th))
+        p["legs"][k] = (A * math.sin(th), -flex if k[0] == "f" else -0.7 * flex)
+    w = 2 * math.pi * phi
+    if kind == "gallop":
+        p.update(dy=-2.5 * max(0.0, math.sin(w)), rot=0.06 * math.sin(w + 0.5), neck=0.14 * math.sin(w + 1.2) - 0.05,
+                 tail=0.55 + 0.12 * math.sin(w))
+    else:
+        p.update(dy=-0.6 * abs(math.sin(2 * w)), neck=0.06 * math.sin(2 * w), tail=0.2 + 0.06 * math.sin(w))
+    return p
+
+
+def lerp_pose(a, b, f):
+    out = dict(b)
+    for k in ("dy", "rot", "neck", "head", "tail"):
+        out[k] = a[k] + (b[k] - a[k]) * f
+    out["legs"] = {k: tuple(a["legs"][k][i] + (b["legs"][k][i] - a["legs"][k][i]) * f for i in range(2)) for k in b["legs"]}
+    return out
+
+
+def move_state(name, t):
+    """(x, gait phase, gait kind, still travelling?) for the horse in a scene."""
+    if name == "boot":
+        x = BAR_X + 8 + bar_progress(t) * (BAR_W - 34)
+        return x, (x - BAR_X - 8) / 26, "gallop", BAR_T[0] - 0.02 < t < BAR_T[-1] + 0.14
+    kind, x0, x1, t0, dur = MOVES[name]
     u = clamp((t - t0) / dur)
-    return -16 + (x_end + 16) * ease_out(u), u < 1
+    x = x0 + (x1 - x0) * ease_out(u)
+    return x, (x - x0) / STRIDE[kind], kind, u < 1
 
 
-def draw_kid(d, cx, feet, t, pose="side", walking=False, patka=False, medal=False):
-    """Draws the character; returns (x0, y0) of its 14x24 sprite box."""
-    step = int(t / 0.16) % 2 if walking else 0
-    hop = -2 if (pose == "cheer" and int(t / 0.35) % 2) else 0
-    x0, y0 = int(cx) - 7, int(feet) - 24 - step + hop
-    blink = (t % 2.9) < 0.12
-    body = BODY["fold" if pose == "fold" else "up" if pose in ("up_r", "wave", "cheer") else "side"]
-    for ry, row in enumerate(HEAD + body + LEGS["walk" if step else "idle"]):
-        for rx, c in enumerate("." + row + "."):
-            if c == ".":
-                continue
-            if patka and ry <= 4 and c in "Hh":
-                c = "O" if c == "H" else "Q"
-            if blink and c == "E":
-                c = "s"
-            d.point((x0 + rx, y0 + ry), fill=KID_PAL[c])
-    if pose in ("up_r", "wave", "cheer"):
-        frame = int(t / 0.22) % 2 if pose in ("wave", "cheer") else 0
-        sides = (1, -1) if pose == "cheer" else (1,)
-        for side in sides:
-            fr = ARM_UP[frame if side == 1 else 1 - frame]
-            for pts, col in ((fr[2], "o"), (fr[0], "K"), (fr[1], "S")):
-                for px, py in pts:
-                    px = px if side == 1 else 13 - px
-                    d.point((x0 + px, y0 + py), fill=KID_PAL[col])
+def horse_pose(name, t):
+    x, phi, kind, moving = move_state(name, t)
+    if moving:
+        return x, gait_pose(phi, t, kind)
+    t_stop = BAR_T[-1] + 0.14 if name == "boot" else MOVES[name][3] + MOVES[name][4]
+    if t < t_stop:
+        return x, stand_pose(t)
+    return x, lerp_pose(gait_pose(phi, t, kind), stand_pose(t), ease_out((t - t_stop) / 0.35))
+
+
+# ---- stunts ---------------------------------------------------------------
+def rear(p, e, t, amp=0.62):
+    if e <= 0:
+        return p
+    p = dict(p, legs=dict(p["legs"]))
+    paw = 0.2 * math.sin(t * 13) * e
+    p["rot"], p["piv"] = amp * e, (-10.5, 0.0)
+    p["legs"].update(hn=(-amp * e + 0.06 * e, 0.1 * e), hf=(-amp * e - 0.04 * e, 0.12 * e),
+                     fn=(1.0 * e + paw, -1.9 * e), ff=(0.7 * e - paw, -1.7 * e))
+    p["neck"] = p["neck"] * (1 - e) + 0.3 * e
+    p["head"] = 0.2 * e
+    p["tail"] = p["tail"] * (1 - e) + 0.05 * e
+    p["dy"] *= 1 - e
+    return p
+
+
+def jump(p, u, height=15.0):
+    if not 0 < u < 1:
+        return p
+    s = math.sin(math.pi * u)
+    f = min(1.0, s * 2)
+    p = dict(p)
+    tuck = {"fn": (0.95, -2.0), "ff": (0.8, -1.9), "hn": (-0.8, 0.3), "hf": (-0.7, 0.35)}
+    p["legs"] = {k: tuple(p["legs"][k][i] * (1 - f) + tuck[k][i] * f for i in range(2)) for k in tuck}
+    p["dy"] = -height * 4 * u * (1 - u)
+    p["rot"], p["piv"] = 0.3 * math.cos(math.pi * u) * math.sqrt(s), (0.0, -20.0)
+    p["neck"] = p["neck"] * (1 - f) - 0.12 * f
+    p["tail"] = 0.7
+    return p
+
+
+def buck(p, e, t):
+    if e <= 0:
+        return p
+    p = dict(p, legs=dict(p["legs"]))
+    r = -0.36 * e
+    kick = 0.15 * math.sin(t * 16) * e
+    p["rot"], p["piv"] = r, (9.0, 0.0)
+    p["legs"].update(fn=(-r, 0.0), ff=(-r - 0.05 * e, 0.0), hn=(-1.25 * e + kick, -0.2 * e), hf=(-1.1 * e - kick, -0.3 * e))
+    p["neck"] = p["neck"] * (1 - e) + 0.15 * e
+    p["tail"] = p["tail"] * (1 - e) + 0.9 * e
+    p["dy"] *= 1 - e
+    return p
+
+
+def bow(p, e):
+    if e <= 0:
+        return p
+    p = dict(p, legs=dict(p["legs"]))
+    r = -0.1 * e
+    p["rot"], p["piv"] = r, (-10.5, 0.0)
+    p["neck"] = p["neck"] * (1 - e) + 0.85 * e
+    p["head"] = 0.35 * e
+    p["legs"].update(fn=(0.6 * e - r, -0.1 * e), ff=(-r - 0.05, 0.0))
+    return p
+
+
+def nod(p, e):
+    if e <= 0:
+        return p
+    p = dict(p)
+    p["neck"] += 0.22 * e
+    p["head"] += 0.12 * e
+    return p
+
+
+# ---- drawing ----------------------------------------------------------------
+def draw_horse(img, gx, gy, p, hat=False, balloon=False, medal=False):
+    """Draw the horse with hooves on (gx, gy). Returns screen points of interest."""
+    c = Image.new("RGBA", (HC, HC), (0, 0, 0, 0))
+    d = ImageDraw.Draw(c)
+    rot, piv, dy, t = p["rot"], p["piv"], p["dy"], p["t"]
+
+    def B(q):  # body-local -> sprite canvas
+        q = rot_about(q, piv, rot)
+        return (HOX + q[0] * HS, HOY + (q[1] + dy) * HS)
+
+    def N(q):  # neck assembly
+        return B(rot_about(q, NB, -p["neck"]))
+
+    def Hd(q):  # head assembly
+        return N(rot_about(q, NT, -p["head"]))
+
+    def poly(pts, col, f=B):
+        d.polygon([f(q) for q in pts], fill=col + (255,))
+
+    def pix(q, col, f=B):
+        x, y = f(q)
+        d.point((int(x), int(y)), fill=col + (255,))
+
+    hooves = []
+
+    def leg(k, col):
+        a1, a2 = p["legs"][k]
+        L1, L2 = LEG_LEN[k[0]]
+        w0, w1, w2, w3 = LEG_W[k[0]]
+        r = LEG_ROOT[k]
+        kn = (r[0] + L1 * math.sin(a1), r[1] + L1 * math.cos(a1))
+        ft = (kn[0] + L2 * math.sin(a1 + a2), kn[1] + L2 * math.cos(a1 + a2))
+        hf = (ft[0] + 2.3 * math.sin(a1 + a2), ft[1] + 2.3 * math.cos(a1 + a2))
+        poly(quad(r, kn, w0, w1), col)
+        poly(quad(kn, ft, w2, w3), col)
+        if k in SOCKS:
+            mid = ((kn[0] + ft[0]) / 2, (kn[1] + ft[1]) / 2)
+            poly(quad(mid, ft, w3, w3), WHITE if col == COAT else WHITE_SH)
+        poly(quad(ft, hf, 3.0, 3.3), HOOF)
+        hooves.append(B(hf))
+
+    leg("ff", COAT_SH)
+    leg("hf", COAT_SH)
+    # tail
+    pts, ta = [(-15.5, -27.0)], -p["tail"]
+    for i, (v, w) in enumerate((((-5.0, 2.0), 1.0), ((-2.5, 7.0), 0.8), ((0.5, 6.5), 0.6))):
+        vx, vy = rot_about(v, (0, 0), ta * w + 0.08 * math.sin(t * 2.2 + i))
+        pts.append((pts[-1][0] + vx, pts[-1][1] + vy))
+    for i, (w0, w1) in enumerate(((4.4, 3.8), (3.8, 3.0), (3.0, 1.6))):
+        poly(quad(pts[i], pts[i + 1], w0, w1), MANE)
+    d.line([B(q) for q in pts[:3]], fill=MANE_HL + (255,))
+    # body
+    poly(ellipse_pts(-9, -25.5, 7.5, 7.5), COAT)
+    poly(ellipse_pts(0, -24, 14, 7), COAT)
+    poly(ellipse_pts(9, -24.5, 7, 7), COAT)
+    poly(ellipse_pts(0, -18.6, 11, 1.8), COAT_SH)
+    poly(ellipse_pts(-3, -30.4, 8, 1.1), COAT_HL)
+    # neck, mane, head
+    poly([(14.8, -44.0), (16.6, -44.6), (14.6 - p["ear"], -48.6)], COAT_SH, Hd)  # far ear
+    poly(quad(NB, NT, 10, 6.5), COAT, N)
+    poly(quad((11.5, -26.5), (17.5, -38.5), 2.2, 1.6), COAT_SH, N)  # throat shade
+    E = [(16.2 + (4.5 - 16.2) * k / 6, -44.5 + (13.0) * k / 6) for k in range(7)]
+    O = [(x - 0.743 * (2.6 + 1.1 * math.sin(t * 5 + k * 1.3) + (k % 2) * 0.8),
+          y - 0.669 * (2.6 + 1.1 * math.sin(t * 5 + k * 1.3) + (k % 2) * 0.8)) for k, (x, y) in enumerate(E)]
+    poly(E + O[::-1], MANE, N)
+    d.line([N(q) for q in O], fill=MANE_HL + (255,))
+    poly(ellipse_pts(19, -40.5, 3.8, 3.4), COAT, Hd)
+    poly(quad((17.5, -42.5), (26.2, -36.0), 7.0, 4.6), COAT, Hd)
+    poly(ellipse_pts(26.4, -35.8, 2.5, 2.4), MUZ, Hd)
+    poly(quad((20.8, -43.2), (25.6, -38.2), 1.6, 1.4), WHITE, Hd)  # blaze
+    poly([(16.4, -44.6), (18.3, -44.4), (16.8 - 1.5 * p["ear"], -49.3 + 0.5 * p["ear"])], COAT, Hd)  # near ear
+    poly([(16.4, -44.8), (19.4, -44.2), (18.6, -42.0)], MANE, Hd)  # forelock
+    d.line([Hd((18.4, -43.6)), Hd((21.8, -37.6))], fill=CLOTH + (255,))  # bridle
+    d.line([Hd((23.8, -39.6)), Hd((22.6, -35.2))], fill=CLOTH + (255,))
+    pix((21.8, -37.6), HGOLD, Hd)
+    if hat:
+        poly([(14.6, -45.0), (19.2, -45.8), (16.2, -55.0)], (240, 110, 170), Hd)
+        d.line([Hd((15.2, -48.0)), Hd((18.2, -48.5))], fill=(255, 220, 80, 255))
+        d.line([Hd((15.6, -51.0)), Hd((17.2, -51.3))], fill=(120, 200, 255, 255))
+        poly(ellipse_pts(16.2, -55.4, 1.4, 1.4, 10), (255, 230, 90), Hd)
+    else:  # festive pompom on the bridle
+        poly(ellipse_pts(16.0, -46.0, 1.8, 1.8, 10), (220, 50, 70), Hd)
+        pix((15.6, -46.6), (255, 150, 150), Hd)
+        pix((17.4, -44.6), HGOLD, Hd)
+    ex, ey = Hd((20.4, -41.6))
+    if p["blink"] or p["wink"]:
+        d.line([(int(ex) - 1, int(ey)), (int(ex) + 1, int(ey))], fill=EYEC + (255,))
+    else:
+        d.point((int(ex), int(ey)), fill=EYEC + (255,))
+        d.point((int(ex), int(ey) - 1), fill=(70, 40, 30, 255))
+    pix((27.6, -36.2), (92, 52, 40), Hd)  # nostril
+    # festive saddle cloth
+    poly([(-7.0, -31.6), (5.0, -31.6), (6.2, -19.6), (-8.2, -19.6)], CLOTH)
+    poly([(-6.0, -31.0), (4.0, -31.0), (4.4, -28.8), (-6.4, -28.8)], CLOTH_SH)
+    poly(quad((-8.2, -20.5), (6.2, -20.5), 1.6, 1.6), HGOLD)
+    d.line([B((5.0, -31.6)), B((6.2, -19.6))], fill=HGOLD + (255,))
+    d.line([B((-7.0, -31.6)), B((-8.2, -19.6))], fill=HGOLD + (255,))
+    poly([(-1.0, -28.0), (1.4, -25.4), (-1.0, -22.8), (-3.4, -25.4)], HGOLD)
+    pix((-1.0, -25.4), CLOTH)
+    for x in (-7.5, -3.5, 0.5, 4.5):
+        pix((x, -18.6), HGOLD)
+    poly(ellipse_pts(-1.0, -32.3, 5.2, 1.7), (110, 62, 36))
     if medal:
-        for (px, py), c in (((5, 11), (220, 50, 70)), ((6, 12), (220, 50, 70)), ((9, 11), (60, 100, 220)), ((8, 12), (60, 100, 220))):
-            d.point((x0 + px, y0 + py), fill=c)
-        rect(d, x0 + 6, y0 + 13, 3, 3, (255, 206, 60))
-        d.point((x0 + 6, y0 + 13), fill=(255, 246, 180))
-    return x0, y0
+        d.line([N((11.8, -33.5)), N((15.8, -27.8))], fill=(220, 50, 70, 255))
+        d.line([N((14.8, -33.0)), N((16.4, -27.8))], fill=(60, 100, 220, 255))
+        poly(ellipse_pts(16.4, -26.0, 2.4, 2.4, 12), (255, 206, 60), N)
+        pix((15.6, -26.8), (255, 248, 190), N)
+    leg("hn", COAT)
+    leg("fn", COAT)
+    if balloon:
+        sway = 1.5 * math.sin(t * 1.5)
+        bc = (-9.0 + sway, -64.0)
+        poly(ellipse_pts(bc[0], bc[1], 4.6, 5.6, 16), (235, 60, 70))
+        pix((bc[0] - 2, bc[1] - 3), (255, 180, 180))
+        pix((bc[0] - 2, bc[1] - 2), (255, 180, 180))
+    a = np.array(c)
+    m = a[..., 3] > 0
+    dil = m.copy()
+    dil[1:] |= m[:-1]
+    dil[:-1] |= m[1:]
+    dil[:, 1:] |= m[:, :-1]
+    dil[:, :-1] |= m[:, 1:]
+    a[dil & ~m] = HOUT + (255,)
+    spr = Image.fromarray(a)
+    if balloon:
+        ds = ImageDraw.Draw(spr)
+        ds.line([B((-2.0, -32.0)), B((bc[0], bc[1] + 6.5))], fill=(245, 245, 250, 255))
+    ox, oy = int(gx) - HOX, int(gy) - HOY
+    img.paste(spr, (ox, oy), spr)
+    return dict(eye=(ex + ox, ey + oy), hooves=[(hx + ox, hy + oy) for hx, hy in hooves])
+
+
+def hoof_sparkles(d, info, e, t):
+    if e <= 0.2:
+        return
+    for i, (hx, hy) in enumerate(info["hooves"][-1:] + info["hooves"][1:2]):
+        rr = random.Random(int(t * 20) + i * 7)
+        for _ in range(3):
+            sparkle(d, int(hx + rr.uniform(-5, 5)), int(hy + rr.uniform(-6, 2)), rr.randint(0, 2))
 
 
 # ==========================================================================
@@ -392,11 +644,12 @@ def motes(a, t, seed, n, color, y_lo, y_hi, x_lo=0, x_hi=W, period=8.0):
 
 
 # ==========================================================================
-# Scene 0: loading screen (character walks along the loading bar)
+# Scene 0: loading screen (the horse gallops along the loading bar)
 # ==========================================================================
 BOOT_TXT = "Loading November..."
-BAR_X, BAR_Y, BAR_W = 100, 104, 120
+BAR_X, BAR_Y, BAR_W = 100, 128, 120
 BAR_T = [0.55 + i * 0.17 for i in range(8)]
+BOOT_REAR = (BAR_T[-1] + 0.25, 0.3, 0.3, 0.35)
 BAR_STOPS = [(240, 120, 150), (255, 200, 96), (96, 206, 196)]
 BG_BOOT = np.zeros((H, W, 3), np.float32)
 gradient(BG_BOOT, [(8, 8, 22), (18, 16, 42)], 0, H)
@@ -412,25 +665,25 @@ def scene_boot(t):
     d = ImageDraw.Draw(img)
     draw_stars(d, STARS_BOOT, t, (130, 130, 180))
     f = clamp((t - 0.1) / 0.5)
-    draw_text(d, BOOT_TXT, (W - text_w(BOOT_TXT, 2)) // 2, 44, 2, mix((18, 16, 42), CREAM, f), shadow=None)
+    draw_text(d, BOOT_TXT, (W - text_w(BOOT_TXT, 2)) // 2, 26, 2, mix((18, 16, 42), CREAM, f), shadow=None)
     d.rectangle([BAR_X + 1, BAR_Y, BAR_X + BAR_W - 2, BAR_Y + 4], fill=(40, 40, 74))
     d.rectangle([BAR_X, BAR_Y + 1, BAR_X + BAR_W - 1, BAR_Y + 3], fill=(40, 40, 74))
-    p = bar_progress(t)
-    fill = int(p * BAR_W)
+    fill = int(bar_progress(t) * BAR_W)
     for x in range(fill):
         u = x / BAR_W * 2
         c = mix(BAR_STOPS[0], BAR_STOPS[1], u) if u < 1 else mix(BAR_STOPS[1], BAR_STOPS[2], u - 1)
         top, bot = (BAR_Y, BAR_Y + 4) if 0 < x < BAR_W - 1 else (BAR_Y + 1, BAR_Y + 3)
         d.line([(BAR_X + x, top), (BAR_X + x, bot)], fill=c)
         d.point((BAR_X + x, top), fill=mix(c, (255, 255, 255), 0.4))
-    done = t > BAR_T[-1] + 0.15
-    if done:  # glint
+    if t > BAR_T[-1] + 0.15:  # glint
         gx = BAR_X + int((t - BAR_T[-1] - 0.15) * 260)
         for k in range(3):
             if BAR_X <= gx - k < BAR_X + BAR_W:
                 d.line([(gx - k, BAR_Y + 1), (gx - k, BAR_Y + 3)], fill=(255, 250, 230))
-    walking = BAR_T[0] - 0.05 < t < BAR_T[-1] + 0.12
-    draw_kid(d, max(BAR_X + 6, BAR_X + fill - 5), BAR_Y, t, "wave" if done else "side", walking)
+    x, pose = horse_pose("boot", t)
+    e = env(t, *BOOT_REAR)
+    info = draw_horse(img, x, BAR_Y - 1, rear(pose, e, t, 0.5))
+    hoof_sparkles(d, info, e, t)
     return to_arr(img)
 
 
@@ -459,19 +712,22 @@ while _x < W:
     HOUSES.append((_x, w, h, col, wins, _r.random() < 0.5))
     _x += w + _r.randint(-3, 2)
 LANTERNS = [(40, 108, 5.0, 0.0), (128, 96, 4.0, 1.1), (196, 112, 5.5, 2.2), (282, 100, 4.5, 3.3), (236, 80, 3.5, 4.4)]
-RANGOLI = (108, 136)
+RANGOLI = (124, 137)
+DIWALI_REAR = (2.75, 0.35, 0.45, 0.45)
 
 
 class Burst:
-    def __init__(self, t0, x, y, main, light, seed):
+    def __init__(self, t0, x, y, main, light, seed, shoe=False):
         r = random.Random(seed)
         self.t0, self.x, self.y, self.main, self.light, self.seed = t0, x, y, main, light, seed
-        n = 30
-        self.parts = [(2 * math.pi * i / n + r.uniform(-0.1, 0.1), r.uniform(56, 70)) for i in range(n)]
+        if shoe:  # Easter egg: a horseshoe-shaped firework (two arcs, opening downwards)
+            self.parts = [(math.radians(135 + 270 * i / 21), R * 1.8) for R in (23, 17) for i in range(22)]
+        else:
+            self.parts = [(2 * math.pi * i / 30 + r.uniform(-0.1, 0.1), r.uniform(56, 70)) for i in range(30)]
 
     def pos(self, a, v, dt):
         disp = v * (1 - math.exp(-1.8 * dt)) / 1.8
-        return self.x + math.cos(a) * disp, self.y + math.sin(a) * disp + 8 * dt * dt
+        return self.x + math.cos(a) * disp, self.y + math.sin(a) * disp + 6 * dt * dt
 
     def draw(self, d, t):
         dt = t - self.t0
@@ -481,12 +737,12 @@ class Burst:
             for k in range(5):
                 d.point((int(self.x), int(y + k * 2)), fill=mix((255, 230, 180), (90, 50, 60), k / 5))
             return
-        if not 0 <= dt < 1.6:
+        if not 0 <= dt < 1.8:
             return
-        fade = max(0, (dt - 0.9) / 0.7)
+        fade = max(0, (dt - 1.0) / 0.8)
         sky = (40, 24, 70)
         for i, (a, v) in enumerate(self.parts):
-            if dt > 1.1 and (i * 7 + int(t * 20) + self.seed) % 3 == 0:
+            if dt > 1.2 and (i * 7 + int(t * 20) + self.seed) % 3 == 0:
                 continue
             for back, f in ((0.14, 0.55), (0.07, 0.3), (0.0, 0.0)):
                 if dt - back < 0:
@@ -496,30 +752,27 @@ class Burst:
                 d.point((int(x), int(y)), fill=mix(mix(base, sky, f), sky, fade))
 
 
-BURSTS = [Burst(0.9, 74, 46, (255, 190, 60), (255, 245, 190), 1),
-          Burst(2.0, 252, 42, (255, 110, 170), (255, 215, 235), 2),
-          Burst(3.0, 176, 40, (110, 220, 255), (225, 250, 255), 3)]
+BURSTS = [Burst(0.9, 80, 46, (255, 110, 170), (255, 215, 235), 1),
+          Burst(1.9, 252, 42, (110, 220, 255), (225, 250, 255), 2),
+          Burst(2.95, 176, 44, (255, 196, 70), (255, 246, 200), 3, shoe=True)]
 
 
 def rangoli(d, cx, cy):
-    for rx, ry, c in ((40, 10, (220, 50, 110)), (34, 8, (250, 190, 40)), (27, 6, (40, 170, 200)),
-                      (19, 4, (90, 190, 80)), (11, 2, (250, 120, 40))):
+    for rx, ry, c in ((36, 9, (220, 50, 110)), (31, 7, (250, 190, 40)), (24, 5, (40, 170, 200)),
+                      (17, 4, (90, 190, 80)), (10, 2, (250, 120, 40))):
         d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=c)
     for k in range(16):
         a = k * math.pi / 8
-        d.point((int(cx + 37 * math.cos(a)), int(cy + 9 * math.sin(a))), fill=(255, 255, 255))
+        d.point((int(cx + 33 * math.cos(a)), int(cy + 8 * math.sin(a))), fill=(255, 255, 255))
         if k % 2 == 0:
-            d.point((int(cx + 23 * math.cos(a)), int(cy + 5 * math.sin(a))), fill=(255, 230, 90))
+            d.point((int(cx + 21 * math.cos(a)), int(cy + 4.5 * math.sin(a))), fill=(255, 230, 90))
 
 
 def scene_diwali(t):
     a = BG_DIWALI.copy()
-    kx, walking = kid_walk(t)
-    tip = (int(kx) - 7 + 14, 170 - 24 - 1)
     for x in DIYA_X:
         glow(a, x + 4, 104, 15, (255, 170, 70), 1.0, 0.45)
-    glow(a, RANGOLI[0] + 4, 128, 13, (255, 160, 60), 0.9, 0.3)
-    glow(a, tip[0], tip[1], 11, (255, 230, 150), 0.9, 0.4)
+    glow(a, RANGOLI[0] + 4, 129, 13, (255, 160, 60), 0.9, 0.3)
     lanterns = []
     for lx, ly, sp, ph in LANTERNS:
         x, y = lx + 3 * math.sin(t * 0.7 + ph), ly - sp * t
@@ -556,14 +809,11 @@ def scene_diwali(t):
     for i, x in enumerate(DIYA_X):
         diya(d, x, 109, t, i * 1.7)
     rangoli(d, *RANGOLI)
-    diya(d, RANGOLI[0], 132, t, 9)
-    x0, y0 = draw_kid(d, kx, 170, t, "up_r", walking)
-    d.line([(x0 + 12, y0 + 6), (x0 + 14, y0)], fill=(150, 150, 160))  # sparkler stick
-    rr = random.Random(int(t * 30))
-    for _ in range(14):
-        ang, rad = rr.uniform(0, 6.28), rr.uniform(1, 6)
-        d.point((int(tip[0] + math.cos(ang) * rad), int(tip[1] + math.sin(ang) * rad)),
-                fill=rr.choice([(255, 255, 240), (255, 230, 120), (255, 180, 80)]))
+    diya(d, RANGOLI[0], 133, t, 9)
+    x, pose = horse_pose("diwali", t)
+    e = env(t, *DIWALI_REAR)
+    info = draw_horse(img, x, 173, rear(pose, e, t))
+    hoof_sparkles(d, info, e, t)
     return to_arr(lower_third(img, "diwali", t))
 
 
@@ -587,9 +837,10 @@ for _ in range(30):  # grass tufts
     gx, gy = _r.randrange(W), _r.randrange(128, 178)
     BG_KIDS[gy, gx] = (96, 180, 96)
     BG_KIDS[gy - 1, gx] = (96, 180, 96)
-BALLOONS = [(30, 120, 12, (235, 70, 80), 0.0), (96, 150, 14, (255, 200, 60), 1.0), (132, 95, 10, (80, 150, 240), 2.1),
-            (206, 135, 13, (120, 210, 100), 0.7), (240, 100, 11, (240, 120, 200), 1.6), (300, 80, 9, (160, 120, 240), 3.3)]
+BALLOONS = [(120, 150, 14, (255, 200, 60), 1.0), (132, 95, 10, (80, 150, 240), 2.1), (206, 135, 13, (120, 210, 100), 0.7),
+            (240, 100, 11, (240, 120, 200), 1.6), (300, 80, 9, (160, 120, 240), 3.3), (96, 70, 8, (255, 140, 60), 2.6)]
 BUTTERFLIES = [(150, 120, 0.0, (255, 170, 60)), (250, 110, 2.0, (140, 200, 255))]
+KIDS_BUCK = (2.3, 0.3, 0.35, 0.4)
 
 
 def balloon(d, x, y, col, t, ph, string=14):
@@ -604,7 +855,9 @@ def balloon(d, x, y, col, t, ph, string=14):
 
 def cloud(d, x, y, sc=1.0):
     Wc, Sh = (255, 255, 255), (214, 230, 246)
-    s = lambda v: int(v * sc)
+
+    def s(v):
+        return int(v * sc)
     d.ellipse([x - s(14), y - s(4), x - s(2), y + s(6)], fill=Wc)
     d.ellipse([x - s(6), y - s(9), x + s(8), y + s(5)], fill=Wc)
     d.ellipse([x + s(2), y - s(5), x + s(14), y + s(6)], fill=Wc)
@@ -629,8 +882,8 @@ def scene_kids(t):
         up = int(t * 4 + ph) % 2
         for px, py in ((-2, -1 if up else 1), (-1, 0), (0, 0), (1, 0), (2, -1 if up else 1)):
             d.point((x + px, y + py), fill=(60, 80, 130))
-    kx, ky = int(160 + 3 * math.sin(t * 1.0)), int(42 + 2 * math.sin(t * 1.5))
-    d.line([(kx, ky + 2), (230, 150)], fill=(250, 250, 250))
+    kx, ky = int(176 + 3 * math.sin(t * 1.0)), int(42 + 2 * math.sin(t * 1.5))
+    d.line([(kx, ky + 2), (240, 150)], fill=(250, 250, 250))
     for k in range(1, 7):
         tx, ty = kx + int(math.sin(t * 3 - k * 0.9) * 3), ky + 11 + k * 4
         d.point((tx, ty), fill=(255, 255, 255))
@@ -653,12 +906,14 @@ def scene_kids(t):
             d.point((x, y - 1), fill=col)
             d.point((x, y - 2), fill=col)
     confetti(d, t, 21, 26)
-    kxp, walking = kid_walk(t)
-    x0, y0 = draw_kid(d, kxp, 170, t, "side", walking)
-    sway = int(round(math.sin(t * 1.5) * 1.5))
-    bx, by = x0 + 18 + sway, y0 - 12
-    d.line([(x0 + 11, y0 + 14), (bx, by + 7)], fill=(245, 245, 250))
-    balloon(d, bx, by, (235, 60, 70), t, 0, string=0)
+    x, pose = horse_pose("kids", t)
+    e = env(t, *KIDS_BUCK)
+    draw_horse(img, x, 173, buck(pose, e, t), hat=True, balloon=True)
+    if e > 0.5:  # little happy hearts while bucking
+        for k in range(2):
+            hx, hy = int(x + 40 + k * 6), int(118 - 8 * e - k * 5)
+            for px, py in ((-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (0, 2), (-2, 0), (2, 0)):
+                d.point((hx + px, hy + py), fill=(255, 110, 150))
     return to_arr(lower_third(img, "kids", t))
 
 
@@ -673,7 +928,8 @@ BG_CHHATH[137:139] = (196, 164, 130)
 BG_CHHATH[158, :] = (140, 108, 90)
 FLOATERS = [(150, 116, 0.0), (236, 122, 1.4), (190, 128, 2.6), (262, 110, 3.7)]
 BIRDS = [(30, 30, 0.0), (44, 36, 1.3), (20, 40, 2.4)]
-SOOP_X = 110
+SOOP_X = 124
+CHHATH_BOW = (2.35, 0.55, 0.6, 0.5)
 _ang = np.arctan2(YY - 86.0, XX - 160.0)
 RAYS = (np.sin(_ang * 11) > 0.55) & (YY < 92)
 
@@ -745,8 +1001,8 @@ def scene_chhath(t):
     d.ellipse([c + 7, 131, c + 13, 137], fill=(212, 40, 40))
     d.point((c + 10, 130), fill=(80, 170, 60))
     small_diya(d, c, 146, t, 0.5)
-    kx, walking = kid_walk(t)
-    draw_kid(d, kx, 170, t, "side" if walking else "fold", walking)
+    x, pose = horse_pose("chhath", t)
+    draw_horse(img, x, 173, bow(pose, env(t, *CHHATH_BOW)))
     return to_arr(lower_third(img, "chhath", t))
 
 
@@ -764,6 +1020,7 @@ FLOOR_G[158] = (236, 232, 222)
 for _x in range(0, W, 16):
     FLOOR_G[166:H, _x] = (160, 150, 140)
 FLOOR_G[166] = (160, 150, 140)
+GURU_NOD = (2.5, 0.45, 0.25, 0.55)
 
 
 def bezier(p0, p1, p2, n):
@@ -850,14 +1107,13 @@ def scene_guru(t):
         a[ry, max(0, rx):min(W, rx + rr.randint(3, 7))] = (90, 110, 170)
     a[158:] = FLOOR_G[158:]
     img = to_img(a)
-    d = ImageDraw.Draw(img)
-    kx, walking = kid_walk(t)
-    draw_kid(d, kx, 172, t, "side" if walking else "fold", walking, patka=True)
+    x, pose = horse_pose("guru", t)
+    draw_horse(img, x, 176, nod(pose, env(t, *GURU_NOD)))
     return to_arr(lower_third(img, "guru", t))
 
 
 # ==========================================================================
-# Scene 5: Sports week off
+# Scene 5: Sports week off (the horse clears a hurdle and wins gold)
 # ==========================================================================
 BG_SPORT = np.zeros((H, W, 3), np.float32)
 gradient(BG_SPORT, [(90, 168, 240), (140, 205, 250)], 0, 47)
@@ -871,7 +1127,9 @@ _r = random.Random(31)
 CROWD = [(x, 52 + row * 4, _r.choice([(255, 90, 90), (255, 210, 80), (90, 180, 255), (240, 240, 240), (120, 220, 120),
                                        (255, 150, 200), (250, 140, 60)]), _r.random() < 0.3, _r.uniform(0, 6.28))
          for row in range(12) for x in range(1 + (row % 2), W, 3)]
-TROPHY_X = 140
+TROPHY_X = 162
+JUMP_T, JUMP_LEN, HURDLE_X = 0.45, 0.6, 21
+MEDAL_T = 1.3
 
 
 def trophy(d, cx, top):
@@ -907,6 +1165,14 @@ def medal(d, x, y, col):
     d.point((x - 1, y), fill=(255, 255, 255))
 
 
+def hurdle(d, x, ground):
+    for px in (x - 9, x + 8):
+        d.rectangle([px, ground - 13, px + 1, ground], fill=(236, 236, 240))
+        d.line([(px - 2, ground), (px + 3, ground)], fill=(200, 200, 210))
+    for k in range(-9, 10):
+        d.line([(x + k, ground - 14), (x + k, ground - 12)], fill=(230, 50, 60) if (k + 9) // 4 % 2 else (250, 250, 250))
+
+
 def scene_sport(t):
     a = BG_SPORT.copy()
     for x, y, c, jumper, ph in CROWD:
@@ -937,8 +1203,13 @@ def scene_sport(t):
     for i, (sx, sy) in enumerate(((-32, 54), (34, 60), (-20, 82), (26, 88), (0, 42), (-40, 74), (40, 78))):
         sparkle(d, TROPHY_X + sx, sy, int(3.4 * max(0, math.sin(t * 2.5 + i * 1.9))))
     confetti(d, t, 41, 34)
-    kx, walking = kid_walk(t, x_end=40)
-    draw_kid(d, kx, 172, t, "side" if walking else "cheer", walking, medal=True)
+    hurdle(d, HURDLE_X, 172)
+    x, pose = horse_pose("sport", t)
+    pose = jump(pose, (t - JUMP_T) / JUMP_LEN)
+    info = draw_horse(img, x, 173, pose, medal=t >= MEDAL_T)
+    if MEDAL_T <= t < MEDAL_T + 0.6:  # the medal arrives with a twinkle
+        ex, ey = info["eye"]
+        sparkle(d, int(ex - 2), int(ey + 14), 3 - int((t - MEDAL_T) / 0.2))
     return to_arr(lower_third(img, "sport", t))
 
 
@@ -951,7 +1222,9 @@ STARS_T = make_stars(70, H, 44)
 L1, L2 = "November :", "Blessed by Foundation"
 L1_X, L2_X = (W - text_w(L1, 3)) // 2, (W - text_w(L2, 2)) // 2
 L1_T, L1_CPS, L2_T, L2_CPS, CHIME_T = 0.6, 0.09, 1.7, 0.06, 3.1
-TITLE_SPARKS = [(36, 72), (286, 70), (98, 58), (224, 58), (20, 106), (300, 106), (80, 134), (240, 134)]
+TITLE_REAR = (CHIME_T, 0.35, 0.5, 0.5)
+TITLE_SPARKS = [(36, 52), (286, 50), (98, 38), (224, 38), (20, 86), (300, 86), (64, 124), (256, 124)]
+BOOK_Y = 22
 
 
 def book(d, cx, cy):
@@ -970,7 +1243,7 @@ def book(d, cx, cy):
 def night_base(t, pulse=0.0, book_glow=True):
     a = BG_TITLE.copy()
     if book_glow:
-        glow(a, 160, 34, 36 + 14 * pulse, (255, 200, 100), 0.75 + 0.25 * pulse, 0.28)
+        glow(a, 160, BOOK_Y - 2, 36 + 14 * pulse, (255, 200, 100), 0.75 + 0.25 * pulse, 0.28)
     pts = motes(a, t, 91, 10, (255, 210, 130), 20, 170, period=9.0)
     img = to_img(a)
     d = ImageDraw.Draw(img)
@@ -983,18 +1256,19 @@ def night_base(t, pulse=0.0, book_glow=True):
 def scene_title(t):
     pulse = max(0.0, 1 - (t - CHIME_T) / 1.5) if t >= CHIME_T else 0.0
     img, d = night_base(t, pulse)
-    book(d, 160, 36)
+    book(d, 160, BOOK_Y)
     for i in range(12):  # sparkles rising from the book
         r = random.Random(i * 7 + 1)
         ox, ph = r.uniform(-28, 28), r.uniform(0, 2.4)
         u = ((t + ph) % 2.4) / 2.4
         if u < 0.9:
-            d.point((int(160 + ox + math.sin(u * 6 + ph) * 2), int(24 - u * 22)), fill=mix((255, 210, 90), (255, 255, 240), u))
+            d.point((int(160 + ox + math.sin(u * 6 + ph) * 2), int(BOOK_Y - 12 - u * 16)),
+                    fill=mix((255, 210, 90), (255, 255, 240), u))
     sweep = None
     if CHIME_T <= t < CHIME_T + 1.1:
         sweep = (L1_X - 20 + (t - CHIME_T) / 1.1 * (text_w(L1, 3) + 40), (255, 246, 205))
-    draw_text(d, L1[:typed(L1, t, L1_T, L1_CPS)], L1_X, 64, 3, GOLD, shadow=(90, 36, 22), sweep=sweep)
-    draw_text(d, L2[:typed(L2, t, L2_T, L2_CPS)], L2_X, 98, 2, CREAM, shadow=(16, 12, 40))
+    draw_text(d, L1[:typed(L1, t, L1_T, L1_CPS)], L1_X, 46, 3, GOLD, shadow=(90, 36, 22), sweep=sweep)
+    draw_text(d, L2[:typed(L2, t, L2_T, L2_CPS)], L2_X, 75, 2, CREAM, shadow=(16, 12, 40))
     if t >= CHIME_T:
         for i, (sx, sy) in enumerate(TITLE_SPARKS):
             tt = t - CHIME_T - i * 0.1
@@ -1003,16 +1277,19 @@ def scene_title(t):
                 sparkle(d, sx, sy, s)
         hw = int(text_w(L2, 2) / 2 * ease_out((t - CHIME_T - 0.2) / 0.7))
         for x in range(160 - hw, 160 + hw, 2):
-            d.point((x, 123), fill=GOLD if (x // 2) % 2 else (255, 150, 90))
-    draw_kid(d, 160, 174, t, "fold")
+            d.point((x, 98), fill=GOLD if (x // 2) % 2 else (255, 150, 90))
+    e = env(t, *TITLE_REAR)
+    info = draw_horse(img, 156, 177, rear(stand_pose(t), e, t, 0.34))
+    hoof_sparkles(d, info, e, t)
     return to_arr(img)
 
 
 # ==========================================================================
-# Scene 7: Ending card "Let's see my progress"
+# Scene 7: Ending card "Let's see my progress" (and a wink)
 # ==========================================================================
 END_TXT, END_T, END_CPS = "Let's see my progress", 0.55, 0.06
 ICON_T = [2.0, 2.3, 2.6]
+WINK_T = 3.05
 
 
 def icon_book(d, x, y):
@@ -1036,9 +1313,8 @@ def icon_pencil(d, x, y):
         d.point((x + k, y - k), fill=(240, 130, 150))
         d.point((x + k + 1, y - k), fill=(240, 130, 150))
         d.point((x + k, y - k - 1), fill=(240, 130, 150))
-    d.point((x - 7, y + 7), fill=(230, 200, 160))
-    d.point((x - 7, y + 6), fill=(230, 200, 160))
-    d.point((x - 6, y + 7), fill=(230, 200, 160))
+    for px, py in ((-7, 7), (-7, 6), (-6, 7)):
+        d.point((x + px, y + py), fill=(230, 200, 160))
     d.point((x - 8, y + 8), fill=(60, 50, 60))
 
 
@@ -1053,16 +1329,21 @@ def icon_chart(d, x, y):
 def scene_end(t):
     img, d = night_base(t, book_glow=False)
     tw = text_w(END_TXT, 2)
-    draw_text(d, END_TXT[:typed(END_TXT, t, END_T, END_CPS)], (W - tw) // 2, 52, 2, CREAM, shadow=(16, 12, 40))
+    draw_text(d, END_TXT[:typed(END_TXT, t, END_T, END_CPS)], (W - tw) // 2, 40, 2, CREAM, shadow=(16, 12, 40))
     for i, (fn, x) in enumerate(((icon_book, 120), (icon_pencil, 160), (icon_chart, 200))):
         dt = t - ICON_T[i]
         if dt >= 0:
-            fn(d, x, 96 - int(3 * max(0, 1 - dt / 0.25)))
+            fn(d, x, 84 - int(3 * max(0, 1 - dt / 0.25)))
             if dt < 0.6:
                 s = 3 - int(dt / 0.2)
                 for sx, sy in ((-13, -10), (13, -8), (0, 14)):
-                    sparkle(d, x + sx, 96 + sy, s)
-    draw_kid(d, 160, 172, t, "wave")
+                    sparkle(d, x + sx, 84 + sy, s)
+    pose = nod(stand_pose(t), env(t, 1.6, 0.35, 0.1, 0.45))
+    pose["wink"] = WINK_T <= t < WINK_T + 0.4
+    info = draw_horse(img, 156, 177, pose)
+    if WINK_T <= t < WINK_T + 0.6:  # the wink's little twinkle
+        ex, ey = info["eye"]
+        sparkle(d, int(ex + 4), int(ey - 5), 3 - int((t - WINK_T) / 0.2))
     return to_arr(img)
 
 
@@ -1105,7 +1386,7 @@ def render(f):
 
 
 # ==========================================================================
-# Sound: soft kalimba notes, wooden taps, gentle room echo
+# Sound: soft kalimba notes, wooden taps, gentle hoof clops, room echo
 # ==========================================================================
 NOTE = {"F3": 174.61, "G3": 196.00, "A3": 220.00, "B3": 246.94, "C3": 130.81, "C4": 261.63, "D4": 293.66,
         "E4": 329.63, "F4": 349.23, "G4": 392.00, "A4": 440.00, "C5": 523.25, "D5": 587.33, "E5": 659.25}
@@ -1114,6 +1395,14 @@ CHORDS = {"diwali": ["C4", "E4", "G4", "C5"], "kids": ["A3", "C4", "E4", "A4"], 
           "end": ["C4", "G4", "E4"]}
 BAR_NOTES = ["C4", "D4", "E4", "G4", "A4", "C5", "D5", "E5"]
 TAP_NOTES = [349.23, 392.0, 440.0]
+STUNT_NOTES = {  # little "Easter egg" flourishes: scene -> (time, notes, spacing, volume)
+    "boot": (BOOT_REAR[0], ["G4", "C5"], 0.09, 0.12),
+    "diwali": (DIWALI_REAR[0], ["E4", "G4", "C5"], 0.08, 0.12),
+    "kids": (KIDS_BUCK[0], ["C5", "G4", "C5"], 0.11, 0.11),
+    "chhath": (CHHATH_BOW[0] + 0.3, ["F3", "C4"], 0.0, 0.10),
+    "sport": (JUMP_T, ["C4", "E4", "G4", "C5"], 0.07, 0.12),
+    "end": (WINK_T, ["E5"], 0.0, 0.09),
+}
 
 
 def kalimba(f, vol, dur=2.2):
@@ -1121,17 +1410,17 @@ def kalimba(f, vol, dur=2.2):
     tt = np.arange(n) / SR
     s = (np.sin(2 * np.pi * f * tt) + 0.16 * np.sin(2 * np.pi * 2 * f * tt) * np.exp(-tt * 5)
          + 0.07 * np.sin(2 * np.pi * 5.4 * f * tt) * np.exp(-tt * 25))
-    env = np.minimum(1, tt / 0.003) * np.exp(-tt * 2.6)
-    env[-int(0.05 * SR):] *= np.linspace(1, 0, int(0.05 * SR))
-    return (s * env * vol).astype(np.float32)
+    env_ = np.minimum(1, tt / 0.003) * np.exp(-tt * 2.6)
+    env_[-int(0.05 * SR):] *= np.linspace(1, 0, int(0.05 * SR))
+    return (s * env_ * vol).astype(np.float32)
 
 
-def tap(f, vol, seed):
-    n = int(SR * 0.09)
+def tap(f, vol, seed, decay=55, dur=0.09, noise_mix=0.5):
+    n = int(SR * dur)
     tt = np.arange(n) / SR
-    s = np.sin(2 * np.pi * f * tt) * np.exp(-tt * 55) + 0.4 * np.sin(2 * np.pi * 1.5 * f * tt) * np.exp(-tt * 80)
+    s = np.sin(2 * np.pi * f * tt) * np.exp(-tt * decay) + 0.4 * np.sin(2 * np.pi * 1.5 * f * tt) * np.exp(-tt * decay * 1.5)
     nz = np.convolve(np.random.default_rng(seed).standard_normal(n), np.ones(14) / 14, mode="same")
-    s += 0.5 * nz * np.exp(-tt * 260)
+    s += noise_mix * nz * np.exp(-tt * 260)
     return (s * np.minimum(1, tt / 0.001) * vol).astype(np.float32)
 
 
@@ -1151,6 +1440,21 @@ def comb(x, d, g):
     return y
 
 
+def clop_times(name):
+    """Local times when the horse's hooves land while it travels in a scene."""
+    out, last = [], None
+    for t in np.arange(-XF, 3.0, 0.002):
+        _, phi, kind, moving = move_state(name, t)
+        if not moving:
+            last = None
+            continue
+        beats = [math.floor(phi - o) for o in BEATS[kind]]
+        if last is not None:
+            out += [t for b, lb in zip(beats, last) if b > lb]
+        last = beats
+    return out
+
+
 def build_audio():
     audio = np.zeros(int(SR * (TOTAL + 3)), np.float32)
 
@@ -1167,6 +1471,14 @@ def build_audio():
         if i > 0:  # pixels dissolving in: a soft rising arpeggio
             for k, nm in enumerate(CHORDS[name]):
                 add(T0 - 0.36 + k * 0.13, kalimba(NOTE[nm], 0.30 - 0.03 * k))
+        if name in MOVES or name == "boot":  # soft clip-clop
+            for ct in clop_times(name):
+                seed += 1
+                add(T0 + ct, tap(rnd.choice([150, 175, 196]), 0.07, seed, decay=75, dur=0.07, noise_mix=0.8))
+        if name in STUNT_NOTES:
+            st, notes, gap, vol = STUNT_NOTES[name]
+            for k, nm in enumerate(notes):
+                add(T0 + st + k * gap, kalimba(NOTE[nm], vol))
         texts = []
         if name == "boot":
             for k, bt in enumerate(BAR_T):
@@ -1177,6 +1489,9 @@ def build_audio():
                 for b in BURSTS:
                     seed += 1
                     add(T0 + b.t0, thump(0.16, seed))
+            if name == "sport":
+                seed += 1
+                add(T0 + JUMP_T + JUMP_LEN, tap(120, 0.12, seed, decay=40, dur=0.12, noise_mix=1.0))  # soft landing
         elif name == "title":
             texts += [(L1, L1_T, L1_CPS), (L2, L2_T, L2_CPS)]
             for k, nm in enumerate(["C4", "E4", "G4", "C5", "E5"]):
@@ -1188,7 +1503,7 @@ def build_audio():
             for k, nm in enumerate(["G4", "A4", "C5"]):
                 add(T0 + ICON_T[k], kalimba(NOTE[nm], 0.22))
             for nm in ("C3", "G3", "C4", "E4"):
-                add(T0 + 3.0, kalimba(NOTE[nm], 0.16, 3.5))
+                add(T0 + 3.4, kalimba(NOTE[nm], 0.16, 3.5))
         for text, start, cps in texts:
             for bt in type_times(text, start, cps):
                 seed += 1
