@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Build stats.json for Claude Wrapped from every available source.
 
-Sources
-  * claude.ai export: a .zip, a folder, or conversations.json (+ projects.json beside it)
-  * Claude Code JSONL logs: one or more ~/.claude/projects-style folders (optional)
+Sources (all optional except the export)
+  * claude.ai export: a .zip, or a folder holding conversations.json, projects.json or
+    projects/*.json, and design_chats/*.json (Claude Design)
+  * Claude Code JSONL logs: one or more ~/.claude/projects-style folders
 
-Only prompts the user actually typed are counted: assistant replies, tool results,
-meta / sidechain / compact-summary entries, slash-command and hook output,
-system-reminder text and sessions that look automated are skipped.
+Only prompts the user actually typed are counted. Skipped: assistant replies, tool
+results, system-injected blocks (memory updates, research reminders), meta / sidechain /
+compact-summary entries, slash-command and hook output, Claude Design form answers and
+button presses, identical re-sends of the same message, and conversations that look
+automated (the same opening prompt three or more times, e.g. scheduled tasks).
 
-Nothing is estimated or extrapolated except "active hours", whose method is
-written into the output next to the number.
+Conversations the export lists with no title and no text (timestamps only) are kept out
+of every total and reported on their own.
+
+Nothing is estimated or extrapolated except "active hours", whose method is written into
+the output next to the number.
 
 Usage
-  python3 -I build_stats.py --export data/export.zip --tz Asia/Kolkata --country IN \
-      [--code-logs data/claude-code] [--themes themes.json] [--exclude-session ID ...] \
-      --out stats.json
+  python3 -I build_stats.py --export data/export --tz Asia/Kolkata --country IN \
+      [--code-logs DIR ...] [--themes themes.json] [--not-typos w1 w2 ...] --out stats.json
 """
 from __future__ import annotations
 
@@ -24,18 +29,18 @@ import collections
 import io
 import json
 import math
-import os
 import re
 import statistics
 import sys
 import zipfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 C = collections.Counter
 SESSION_GAP = timedelta(minutes=30)   # a pause longer than this ends an active session
 SESSION_FLOOR = timedelta(minutes=2)  # a lone prompt still counts as a couple of minutes
+UTC_MIN = datetime.min.replace(tzinfo=timezone.utc)
 
 # --------------------------------------------------------------------------- helpers
 
@@ -45,8 +50,7 @@ def parse_ts(value) -> datetime | None:
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(value / (1000 if value > 1e12 else 1), tz=timezone.utc)
     s = str(value).strip().replace("Z", "+00:00")
-    # trim sub-microsecond precision, which fromisoformat rejects on older Pythons
-    s = re.sub(r"(\.\d{6})\d+", r"\1", s)
+    s = re.sub(r"(\.\d{6})\d+", r"\1", s)   # nanoseconds -> microseconds
     try:
         dt = datetime.fromisoformat(s)
     except ValueError:
@@ -55,13 +59,11 @@ def parse_ts(value) -> datetime | None:
 
 
 def block_text(blocks) -> str:
+    """Join only plain text blocks; injected_prompt_block, images, tool results are ignored."""
     if isinstance(blocks, str):
         return blocks
-    out = []
-    for b in blocks or []:
-        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str):
-            out.append(b["text"])
-    return "\n".join(out)
+    return "\n".join(b["text"] for b in blocks or []
+                     if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
 
 
 REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
@@ -73,79 +75,125 @@ TAG_ONLY_PREFIXES = (
     "This session is being continued from a previous conversation",
 )
 INTERRUPT_RE = re.compile(r"^\[Request interrupted by user( for tool use)?\]")
-REJECT_MARKERS = (
-    "The user doesn't want to proceed with this tool use",
-    "User rejected tool use",
-    "The user doesn't want to take this action",
-)
+REJECT_MARKERS = ("The user doesn't want to proceed with this tool use", "User rejected tool use",
+                  "The user doesn't want to take this action")
+DESIGN_CANNED = {"asked claude to improve"}
+IMAGE_EXT = {"jpeg", "jpg", "png", "gif", "webp", "heic", "heif"}
+
+# Tool names grouped into things a person would recognise. First match wins.
+TOOL_GROUPS = [
+    ("Drew visuals and diagrams", re.compile(r"show_widget|_display_v0$")),
+    ("Ran code", re.compile(r"^(Bash|bash_tool|repl|code_execution|analysis)$")),
+    ("Searched the web", re.compile(r"(?i)web_?search|web_?fetch|image_search|places_search|extended_search")),
+    ("Made and edited files", re.compile(r"^(Write|Edit|MultiEdit|create_file|str_replace|present_files|SendUserFile|NotebookEdit)$")),
+    ("Read files and images", re.compile(r"^(Read|view)$")),
+    ("Published artifacts", re.compile(r"^(Artifact|artifacts)$|publish_files")),
+    ("Wrote in Docs", re.compile(r"Claude_Docs__(update|batch)|Google_Docs__update|Google_Drive__create")),
+    ("Remembered things about you", re.compile(r"memory_(append|write|str_replace|create)")),
+    ("Checked its memory", re.compile(r"memory_(read|list|view)")),
+    ("Dug up past chats", re.compile(r"conversation_search|recent_chats")),
+    ("Asked you questions", re.compile(r"AskUserQuestion|ask_user_input")),
+    ("Kept a to-do list", re.compile(r"^Task(Create|Update)$")),
+    ("Used skills", re.compile(r"^Skill$|propose_skills")),
+]
 
 # --------------------------------------------------------------------------- export loading
 
 def load_export(path: Path):
-    """Return (conversations, projects, source_description)."""
-    want = {"conversations.json": None, "projects.json": None}
+    """Return dict(conversations, projects, design_chats)."""
+    out = {"conversations": None, "projects": [], "design_chats": []}
     if path.is_file() and path.suffix == ".zip":
         with zipfile.ZipFile(path) as z:
             for name in z.namelist():
                 base = name.rsplit("/", 1)[-1]
-                if base in want and want[base] is None:
-                    with z.open(name) as fh:
-                        want[base] = json.load(io.TextIOWrapper(fh, encoding="utf-8"))
+                if not base.endswith(".json"):
+                    continue
+                with z.open(name) as fh:
+                    load = lambda: json.load(io.TextIOWrapper(fh, encoding="utf-8"))
+                    if base == "conversations.json" and out["conversations"] is None:
+                        out["conversations"] = load()
+                    elif base == "projects.json":
+                        out["projects"] += load()
+                    elif name.startswith("projects/") or "/projects/" in name:
+                        out["projects"].append(load())
+                    elif "design_chats/" in name:
+                        out["design_chats"].append(load())
     else:
         root = path if path.is_dir() else path.parent
-        for base in want:
-            hits = sorted(root.rglob(base))
-            if hits:
-                want[base] = json.loads(hits[0].read_text(encoding="utf-8"))
-    if want["conversations.json"] is None:
+        hits = sorted(root.rglob("conversations.json"))
+        if hits:
+            out["conversations"] = json.loads(hits[0].read_text(encoding="utf-8"))
+        for p in sorted(root.rglob("projects.json")):
+            out["projects"] += json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted(root.rglob("projects/*.json")):
+            out["projects"].append(json.loads(p.read_text(encoding="utf-8")))
+        for p in sorted(root.rglob("design_chats/*.json")):
+            out["design_chats"].append(json.loads(p.read_text(encoding="utf-8")))
+    if out["conversations"] is None:
         sys.exit(f"conversations.json not found in {path}")
-    return want["conversations.json"], want["projects.json"] or []
+    return out
 
 
 # --------------------------------------------------------------------------- records
 
 class Prompt:
-    __slots__ = ("source", "conv", "ts", "text", "first", "project")
+    __slots__ = ("source", "conv", "ts", "text", "first")
 
-    def __init__(self, source, conv, ts, text, first, project=None):
-        self.source, self.conv, self.ts, self.text, self.first, self.project = (
-            source, conv, ts, text, first, project)
+    def __init__(self, source, conv, ts, text, first):
+        self.source, self.conv, self.ts, self.text, self.first = source, conv, ts, text, first
+
+
+def new_conv(**kw):
+    base = {"id": None, "title": "(untitled)", "created": None, "project": None, "source": "chat",
+            "prompts": [], "events": [], "tools": C(), "artifacts": [], "files_out": set(),
+            "uploads": {}, "assistant_text": [], "thinking": 0, "n_messages": 0,
+            "content_missing": False, "automated": None, "resends": 0}
+    base.update(kw)
+    return base
 
 
 def chats_from_export(convs, projects):
-    """Yield per-conversation dicts in a common shape."""
-    proj_names = {p.get("uuid"): (p.get("name") or "Untitled project") for p in projects}
+    proj_names = {p.get("uuid"): (p.get("name") or "Untitled project").strip() for p in projects}
     out = []
     for c in convs:
-        msgs = sorted(c.get("chat_messages") or [],
-                      key=lambda m: parse_ts(m.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc))
+        msgs = sorted(c.get("chat_messages") or [], key=lambda m: parse_ts(m.get("created_at")) or UTC_MIN)
         pref = c.get("project_uuid") or (c.get("project") or {}).get("uuid")
-        conv = {
-            "id": c.get("uuid"), "title": (c.get("name") or "").strip() or "(untitled)",
-            "created": parse_ts(c.get("created_at")),
-            "project": proj_names.get(pref, pref) if pref else None,
-            "source": "project" if pref else "chat",
-            "prompts": [], "events": [], "tools": C(), "artifacts": [], "files_created": [],
-            "uploads": [], "assistant_text": [], "thinking": 0, "n_messages": len(msgs),
-        }
+        conv = new_conv(id=c.get("uuid"), title=(c.get("name") or "").strip() or "(untitled)",
+                        created=parse_ts(c.get("created_at")),
+                        project=proj_names.get(pref, pref) if pref else None,
+                        source="project" if pref else "chat", n_messages=len(msgs),
+                        n_human=sum(1 for m in msgs if m.get("sender") == "human"))
+        has_text = False
+        seen_resend = set()
         for m in msgs:
             ts = parse_ts(m.get("created_at"))
             if ts:
                 conv["events"].append(ts)
             content = m.get("content") or []
+            if content or m.get("text"):
+                has_text = True
             if m.get("sender") == "human":
-                text = block_text(content) if any(
-                    isinstance(b, dict) and b.get("type") == "text" for b in content) else (m.get("text") or "")
                 for a in m.get("attachments") or []:
-                    conv["uploads"].append(("attachment", a.get("file_name") or "", a.get("file_type") or ""))
+                    key = ("att", a.get("file_name"), ts)
+                    conv["uploads"][key] = ("pasted text", a.get("file_name") or "")
                 for f in (m.get("files_v2") or m.get("files") or []):
-                    kind = f.get("file_kind") or ""
-                    conv["uploads"].append(("file", f.get("file_name") or "", kind))
-                text = text.strip()
+                    name = f.get("file_name") or ""
+                    ext = Path(name).suffix.lower().lstrip(".")
+                    kind = "images" if ext in IMAGE_EXT else ("PDFs" if ext == "pdf" else "other files")
+                    conv["uploads"][f.get("file_uuid") or (name, ts)] = (kind, name)
+                has_text_block = any(isinstance(b, dict) and b.get("type") == "text" for b in content)
+                text = (block_text(content) if has_text_block else (m.get("text") or "")).strip()
                 if text and ts:
+                    key = (m.get("parent_message_uuid"), text)
+                    if key in seen_resend:          # same text re-sent from the same spot
+                        conv["resends"] += 1
+                        continue
+                    seen_resend.add(key)
                     conv["prompts"].append((ts, text))
             else:
                 conv["assistant_text"].append(block_text(content) or (m.get("text") or ""))
+                for f in m.get("files") or []:
+                    conv["files_out"].add(f.get("file_uuid") or f.get("file_name"))
                 for b in content:
                     if not isinstance(b, dict):
                         continue
@@ -155,12 +203,48 @@ def chats_from_export(convs, projects):
                         name = b.get("name") or "?"
                         conv["tools"][name] += 1
                         inp = b.get("input") or {}
-                        if name == "artifacts":
-                            conv["artifacts"].append({
-                                "command": inp.get("command"), "id": inp.get("id"),
-                                "type": inp.get("type"), "title": inp.get("title"), "ts": ts})
-                        elif name in ("create_file",):
-                            conv["files_created"].append(inp.get("path") or inp.get("file_path") or "")
+                        if name == "artifacts" and inp.get("command") == "create":
+                            conv["artifacts"].append({"key": inp.get("id"), "title": inp.get("title"), "ts": ts})
+                        elif name == "Artifact" and (inp.get("action") or "publish") == "publish" and inp.get("file_path"):
+                            conv["artifacts"].append({"key": inp.get("url") or inp.get("file_path"),
+                                                      "title": inp.get("title") or inp.get("label"), "ts": ts})
+                        elif name.endswith("publish_files"):
+                            conv["artifacts"].append({"key": inp.get("artifact_id") or inp.get("title") or ts,
+                                                      "title": inp.get("title"), "ts": ts})
+        conv["content_missing"] = not (c.get("name") or "").strip() and not has_text
+        out.append(conv)
+    return out
+
+
+def design_from_export(design_chats):
+    out = []
+    for d in design_chats:
+        msgs = d.get("messages") or []
+        conv = new_conv(id=d.get("uuid"), title=((d.get("project") or {}).get("name") or d.get("title") or "Design").strip(),
+                        created=parse_ts(d.get("created_at")), source="design", n_messages=len(msgs))
+        conv["project"] = conv["title"]
+        conv["design_tokens"] = 0
+        conv["design_token_turns"] = 0
+        for m in msgs:
+            c = m.get("content") or {}
+            ts = parse_ts(c.get("timestamp") or m.get("timestamp"))
+            if ts:
+                conv["events"].append(ts)
+            if m.get("role") == "user":
+                inner = c.get("content")
+                text = (inner if isinstance(inner, str) else block_text(inner) if isinstance(inner, list) else "").strip()
+                for a in c.get("attachments") or []:
+                    if isinstance(a, dict) and a.get("type") in ("image", "file"):
+                        conv["uploads"][a.get("id") or (a.get("name"), ts)] = ("images" if a.get("type") == "image" else "other files", a.get("name") or "")
+                if c.get("kind") == "chat" and text and text.lower() not in DESIGN_CANNED and ts:
+                    conv["prompts"].append((ts, text))
+            else:
+                if isinstance(c.get("turnInputTokens"), int):
+                    conv["design_tokens"] += c["turnInputTokens"]
+                    conv["design_token_turns"] += 1
+                inner = c.get("content")
+                if isinstance(inner, str):
+                    conv["assistant_text"].append(inner)
         out.append(conv)
     return out
 
@@ -182,15 +266,9 @@ def iter_jsonl(paths):
 
 def code_sessions(dirs, exclude_ids):
     """Parse Claude Code JSONL logs into the same conversation shape."""
-    files = []
-    for d in dirs:
-        d = Path(d)
-        files += [p for p in d.rglob("*.jsonl") if "subagents" not in p.parts]
+    files = [p for d in dirs for p in Path(d).rglob("*.jsonl") if "subagents" not in p.parts]
     sessions: dict[str, dict] = {}
-    seen_uuid = set()
-    seen_msgid_usage = {}
-    tool_names = {}
-    skipped = C()
+    seen_uuid, usage_by_msg, skipped = set(), {}, C()
     for path, e in iter_jsonl(sorted(files)):
         sid = e.get("sessionId") or path.stem
         if sid in exclude_ids:
@@ -201,7 +279,7 @@ def code_sessions(dirs, exclude_ids):
             continue
         uid = e.get("uuid")
         if uid:
-            if uid in seen_uuid:     # resumed sessions replay history into new files
+            if uid in seen_uuid:   # resumed sessions replay history into new files
                 skipped["duplicate_entries"] += 1
                 continue
             seen_uuid.add(uid)
@@ -211,18 +289,11 @@ def code_sessions(dirs, exclude_ids):
         if e.get("isMeta") or e.get("isCompactSummary") or e.get("isVisibleInTranscriptOnly"):
             skipped["meta_or_summary"] += 1
             continue
-        s = sessions.setdefault(sid, {
-            "id": sid, "title": None, "created": None, "project": None, "source": "code",
-            "cwd": e.get("cwd"), "entrypoint": e.get("entrypoint"), "user_types": C(),
-            "prompts": [], "events": [], "tools": C(), "artifacts": [], "files_created": [],
-            "uploads": [], "assistant_text": [], "thinking": 0, "n_messages": 0,
-            "edits": C(), "interrupts": 0, "rejections": 0, "commands": C(), "bash_mode": 0,
-            "usage": C(), "models": C(),
-        })
-        if e.get("cwd") and not s["cwd"]:
-            s["cwd"] = e["cwd"]
-        if e.get("entrypoint") and not s["entrypoint"]:
-            s["entrypoint"] = e["entrypoint"]
+        s = sessions.setdefault(sid, new_conv(id=sid, source="code", cwd=e.get("cwd"), entrypoint=e.get("entrypoint"),
+                                              user_types=C(), edits=C(), interrupts=0, rejections=0,
+                                              commands=C(), bash_mode=0, usage=C(), models=C()))
+        s["cwd"] = s["cwd"] or e.get("cwd")
+        s["entrypoint"] = s["entrypoint"] or e.get("entrypoint")
         s["user_types"][e.get("userType") or "?"] += 1
         ts = parse_ts(e.get("timestamp"))
         if ts:
@@ -240,17 +311,14 @@ def code_sessions(dirs, exclude_ids):
                 bt = b.get("type")
                 if bt == "tool_result":
                     rc = b.get("content")
-                    rtext = rc if isinstance(rc, str) else block_text(rc)
-                    if any(mk in (rtext or "") for mk in REJECT_MARKERS):
+                    rtext = (rc if isinstance(rc, str) else block_text(rc)) or ""
+                    if any(mk in rtext for mk in REJECT_MARKERS):
                         s["rejections"] += 1
-                    if INTERRUPT_RE.match((rtext or "").strip()):
+                    if INTERRUPT_RE.match(rtext.strip()):
                         s["interrupts"] += 1
                     continue
-                if bt == "image":
-                    s["uploads"].append(("image", "", "image"))
-                    continue
-                if bt == "document":
-                    s["uploads"].append(("file", "", "document"))
+                if bt in ("image", "document"):
+                    s["uploads"][(uid, len(s["uploads"]))] = ("images" if bt == "image" else "other files", "")
                     continue
                 if bt != "text":
                     continue
@@ -267,7 +335,7 @@ def code_sessions(dirs, exclude_ids):
                 if t.startswith("<bash-input>"):
                     s["bash_mode"] += 1
                     continue
-                if t.startswith(TAG_ONLY_PREFIXES) or (t.startswith("<") and t.endswith(">") and "\n" not in t[:80] and re.match(r"^<[a-z-]+>", t)):
+                if t.startswith(TAG_ONLY_PREFIXES) or re.match(r"^<[a-z-]+>.*</[a-z-]+>$", t, re.S):
                     skipped["system_injected_text"] += 1
                     continue
                 t = re.sub(r"\[Image #\d+\]", "", t).strip()
@@ -280,10 +348,8 @@ def code_sessions(dirs, exclude_ids):
             txt = block_text(blocks)
             if txt:
                 s["assistant_text"].append(txt)
-            mid = msg.get("id")
-            usage = msg.get("usage") or {}
-            if mid and usage:
-                seen_msgid_usage[(sid, mid)] = usage   # streamed chunks repeat usage: keep last
+            if msg.get("id") and msg.get("usage"):
+                usage_by_msg[(sid, msg["id"])] = msg["usage"]   # streamed chunks repeat usage: keep last
             if msg.get("model"):
                 s["models"][msg["model"]] += 1
             for b in blocks:
@@ -295,29 +361,23 @@ def code_sessions(dirs, exclude_ids):
                     name = b.get("name") or "?"
                     s["tools"][name] += 1
                     inp = b.get("input") or {}
-                    if name in ("Edit", "MultiEdit", "Write", "NotebookEdit", "str_replace_based_edit_tool"):
-                        fp = inp.get("file_path") or inp.get("notebook_path") or inp.get("path")
+                    if name in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+                        fp = inp.get("file_path") or inp.get("notebook_path")
                         if fp:
                             s["edits"][fp] += 1
-                    if name == "Write" and inp.get("file_path"):
-                        s["files_created"].append(inp["file_path"])
-    for (sid, _mid), usage in seen_msgid_usage.items():
-        if sid in sessions:
-            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-                v = usage.get(k)
-                if isinstance(v, (int, float)):
-                    sessions[sid]["usage"][k] += int(v)
+    for (sid, _), usage in usage_by_msg.items():
+        for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+            if isinstance(usage.get(k), (int, float)):
+                sessions[sid]["usage"][k] += int(usage[k])
     out = []
     for s in sessions.values():
         s["prompts"].sort()
         s["events"].sort()
-        auto_reason = None
         ep = (s["entrypoint"] or "").lower()
         if ep.startswith("sdk") or ep in ("headless", "print"):
-            auto_reason = f"entrypoint={s['entrypoint']}"
+            s["automated"] = f"entrypoint={s['entrypoint']}"
         elif s["user_types"] and "external" not in s["user_types"]:
-            auto_reason = "no external user entries"
-        s["automated"] = auto_reason
+            s["automated"] = "no external user entries"
         if s["prompts"]:
             s["title"] = s["prompts"][0][1].splitlines()[0][:80]
         out.append(s)
@@ -349,112 +409,139 @@ anything anyway anywhere are aren arent around as at away back be became because
 between both but by can cannot cant could couldn couldnt did didn didnt do does doesn doesnt doing don dont done
 down during each either else enough even ever every everything few for from further get gets getting go goes going
 gone got gotta had hadn hadnt has hasn hasnt have haven havent having he hed hell her here hers herself hes him
-himself his how however i id ill im i'm i've i'll i'd it's don't can't won't isn't didn't doesn't that's what's
-there's let's you're you've they're we're wasn't aren't couldn't shouldn't wouldn't haven't hasn't weren't ive if
-in into is isn isnt it its itself just keep kind least less let lets like likely made make makes many may maybe me
-might mine more most much must my myself need needs neither never no nor not now of off often oh ok okay on once one
-only onto or other others our ours ourselves out over own per please pls put quite rather really right same say says
-see seem seems shall she shes should shouldn shouldnt since so some somehow someone something sometimes still such
-sure take tell than that thats the their theirs them themselves then there theres these they theyre thing things
-think this those though through thus to too toward towards try u uh under unless until up upon ur us use used using
-very via want wants was wasn wasnt way we well went were weren what whats whatever when where whether which while
-who whom whose why will with within without won wont would wouldn wouldnt yeah yes yet you youre youve your yours
-yourself yourselves also etc ones also anything give given gave know new now one two three us lot bit also again
+himself his how however i id ill im ive if in into is isn isnt it its itself just keep kind least less let lets
+like likely made make makes many may maybe me might mine more most much must my myself need needs neither never no
+nor not now of off often oh ok okay on once one only onto or other others our ours ourselves out over own per please
+pls put quite rather really right same say says see seem seems shall she shes should shouldn shouldnt since so some
+somehow someone something sometimes still such sure take tell than that thats the their theirs them themselves then
+there theres these they theyre thing things think this those though through thus to too toward towards try u uh
+under unless until up upon ur us use used using very via want wants was wasn wasnt way we well went were weren what
+whats whatever when where whether which while who whom whose why will with within without won wont would wouldn
+wouldnt yeah yes yet you youre youve your yours yourself yourselves etc ones give given gave know new two three lot
+bit got also one all n s t d ll re ve m
 """.split())
 
 APOSTROPHE_SKIPS = {
     "dont": "don't", "cant": "can't", "im": "I'm", "ive": "I've", "doesnt": "doesn't", "isnt": "isn't",
     "didnt": "didn't", "wont": "won't", "thats": "that's", "whats": "what's", "youre": "you're",
     "theyre": "they're", "wasnt": "wasn't", "arent": "aren't", "couldnt": "couldn't", "shouldnt": "shouldn't",
-    "wouldnt": "wouldn't", "havent": "haven't", "hasnt": "hasn't", "lets": "let's", "theres": "there's",
+    "wouldnt": "wouldn't", "havent": "haven't", "hasnt": "hasn't", "theres": "there's",
 }
-
 WORD_RE = re.compile(r"[a-z][a-z']+")
-URLISH_RE = re.compile(r"https?://\S+|\S+@\S+|`[^`]*`|```.*?```", re.S)
+URLISH_RE = re.compile(r"https?://\S+|\S+@\S+|```.*?```|`[^`]*`", re.S)
+DEVANAGARI_RE = re.compile(r"[ऀ-ॿ]")
 
 
 def words_of(text):
-    t = URLISH_RE.sub(" ", text.lower())
+    t = URLISH_RE.sub(" ", text.lower().replace("’", "'"))
     return [w.strip("'") for w in WORD_RE.findall(t)]
 
 
 PUSHBACK = [
-    ("opens with no", re.compile(r"^\s*(no+|nope|nah|nooo+)\b[\s,.!]", re.I)),
-    ("opens with don't", re.compile(r"^\s*(don'?t|do not|dont)\b", re.I)),
-    ("opens with stop/wait", re.compile(r"^\s*(stop|wait|hold on|hang on)\b", re.I)),
-    ("says it's wrong", re.compile(r"\b(that'?s|this is|it'?s|you'?re|you are) (wrong|incorrect|not right|not correct|not what)\b|\bwrong\b.{0,20}\bagain\b", re.I)),
-    ("says it still doesn't work", re.compile(r"\b(still|again) (not|doesn'?t|isn'?t|broken|wrong|failing|the same)\b|\bnot working\b|\bdoesn'?t work\b", re.I)),
-    ("reminds Claude what they said", re.compile(r"\bi (said|told you|asked( you)? (for|to))\b|\bi meant\b|\bthat'?s not what i\b|\bnot what i (asked|wanted|meant)\b", re.I)),
+    ("opens with no", re.compile(r"^\s*(no+|nope|nah)\b(?![\s-]*(problem|worries|need))", re.I)),
+    ("opens with don't", re.compile(r"^\s*(don'?t|do not)\b", re.I)),
+    ("opens with stop or wait", re.compile(r"^\s*(stop|wait|hold on|hang on)\b", re.I)),
+    ("says it's wrong", re.compile(r"\b(that'?s|this is|it'?s|you'?re|you are|is) (wrong|incorrect|not right|not correct)\b|\bwrong answer\b", re.I)),
+    ("says it still isn't right", re.compile(r"\bstill (not|doesn'?t|isn'?t|wrong|broken|the same|same)\b|\bnot working\b|\bdoesn'?t work\b|\bnot showing\b|\bnot visible\b", re.I)),
+    ("reminds Claude what they asked", re.compile(r"\bi (said|told you|asked( you)? (for|to))\b|\bi meant\b|\bnot what i (asked|wanted|meant|said)\b", re.I)),
     ("opens with 'actually'", re.compile(r"^\s*actually\b", re.I)),
 ]
 POLITE = {
     "please": re.compile(r"\b(please|pls|plz)\b", re.I),
-    "thanks": re.compile(r"\b(thanks|thank you|thank u|thx|ty)\b", re.I),
+    "thanks": re.compile(r"\b(thanks|thank you|thank u|thx|thnx)\b", re.I),
     "sorry": re.compile(r"\b(sorry|my bad)\b", re.I),
-    "love it / perfect": re.compile(r"\b(perfect|love it|love this|awesome|amazing|great job|nice work|brilliant)\b", re.I),
+    "praise": re.compile(r"\b(perfect|love it|love this|awesome|amazing|great job|nice work|brilliant|excellent|superb)\b", re.I),
 }
 
 
 def damerau_edits1(word):
     letters = "abcdefghijklmnopqrstuvwxyz"
     splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
-    deletes = [L + R[1:] for L, R in splits if R]
-    transposes = [L + R[1] + R[0] + R[2:] for L, R in splits if len(R) > 1]
-    replaces = [L + c + R[1:] for L, R in splits if R for c in letters]
-    inserts = [L + c + R for L, R in splits for c in letters]
-    return set(deletes + transposes + replaces + inserts)
+    return set([L + R[1:] for L, R in splits if R] +
+               [L + R[1] + R[0] + R[2:] for L, R in splits if len(R) > 1] +
+               [L + c + R[1:] for L, R in splits if R for c in letters] +
+               [L + c + R for L, R in splits for c in letters])
+
+
+def _osa(a, b):
+    """Optimal string alignment distance (Levenshtein plus adjacent swaps)."""
+    d = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) + 1):
+        d[i][0] = i
+    for j in range(len(b) + 1):
+        d[0][j] = j
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1]))
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[-1][-1]
 
 
 def find_typos(prompt_texts, assistant_vocab, not_typos=frozenset(), min_count=2):
+    """Words typed 2+ times that are rare in English, that Claude itself doesn't use, and that sit
+    one edit (short words) or two edits (long words) from a common English word or a word Claude uses."""
     try:
         from wordfreq import top_n_list, zipf_frequency
     except ImportError:
         return {"available": False, "reason": "wordfreq not installed"}
-    vocab = set(top_n_list("en", 60000))
-    counts = C()
-    for t in prompt_texts:
-        for w in words_of(t):
-            if "'" in w or len(w) < 3:
-                continue
-            counts[w] += 1
+    claude_words = {w for w, n in assistant_vocab.items() if n >= 5 and len(w) >= 3}
+    targets = {w for w in top_n_list("en", 80000) if len(w) >= 3 and zipf_frequency(w, "en") >= 3.3} | claude_words
+    by_first = collections.defaultdict(list)
+    for w in targets:
+        by_first[w[0]].append(w)
+    counts = C(w for t in prompt_texts for w in words_of(t) if "'" not in w and len(w) >= 4)
+    prompts_with = C(w for t in prompt_texts for w in set(words_of(t)) if w in counts)
     found = []
     for w, n in counts.items():
-        if n < min_count or w in APOSTROPHE_SKIPS or w in not_typos:
+        if n < min_count or w in not_typos or w in APOSTROPHE_SKIPS or w in SHORTHAND:
             continue
         zw = zipf_frequency(w, "en")
-        if zw >= 3.2:                                      # common enough to be a real word
+        if zw >= 2.5 or assistant_vocab.get(w, 0) >= 3:
             continue
-        if assistant_vocab.get(w, 0) >= max(3, n // 2):   # Claude uses it too: a real term or name
-            continue
+        maxd = 1 if len(w) <= 5 or zw >= 1.5 else 2   # two-letter slips only for words English barely knows
         best = None
-        for cand in damerau_edits1(w):
-            if len(cand) < 3 or cand not in vocab:
+        for v in by_first[w[0]]:
+            if v == w or abs(len(v) - len(w)) > maxd:
                 continue
-            if cand[0] != w[0] and cand[:2] != w[1::-1]:   # typos nearly always keep the first letter
-                continue
-            z = zipf_frequency(cand, "en")
-            if z >= 4.0 and z - zw >= 1.8 and (best is None or z > best[1]):
-                best = (cand, z)
+            dist = _osa(w, v)
+            if dist <= maxd:
+                score = (dist, -(zipf_frequency(v, "en") + 1.5 * math.log10(1 + assistant_vocab.get(v, 0))))
+                if best is None or score < best[0]:
+                    best = (score, v)
         if best:
-            found.append({"typo": w, "count": n, "meant": best[0]})
-    found.sort(key=lambda d: -d["count"])
-    return {"available": True, "method": "words you typed ≥2× that are rare in English, one keystroke "
-            "from a much more common word, and that Claude itself rarely writes (reviewed by hand)",
+            found.append({"typo": w, "count": n, "prompts": prompts_with[w], "meant": best[1]})
+    found.sort(key=lambda d: (-d["count"], d["typo"]))
+    return {"available": True, "method": "words typed 2+ times that are rare in English and that Claude itself "
+            "doesn't use, one or two keystrokes from a real word; Hindi, Sanskrit and Hinglish words removed by hand",
             "top": found[:40]}
+
+
+SHORTHAND = {"smtg": "something", "abt": "about", "frm": "from", "bcz": "because", "coz": "because",
+             "pls": "please", "plz": "please", "thx": "thanks", "idk": "I don't know", "ig": "I guess",
+             "tf": "(spicy)", "wdym": "what do you mean", "rn": "right now", "btw": "by the way",
+             "abt.": "about", "msg": "message", "ans": "answer", "qs": "questions", "ques": "question"}
+EMOJI_RE = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+SPICE = {"called Claude dumbo": r"\bdumbo", "what the heck": r"what the heck", "TF / WTF": r"\b(tf|wtf)\b",
+         "the f-word": r"\bf+u+c+k", "shit": r"\bshit", "hell": r"\bhell\b"}
+FILLERS = {"uh / um": r"\b(uh+|um+)\b", "you know": r"\byou know\b", "okay so": r"\bokay,? so\b",
+           "basically": r"\bbasically\b"}
 
 
 def load_themes(path):
     if not path or not Path(path).exists():
-        return []
-    rules = json.loads(Path(path).read_text(encoding="utf-8"))
-    return [(r["theme"], re.compile("|".join(r["patterns"]), re.I)) for r in rules]
+        return [], {}
+    cfg = json.loads(Path(path).read_text(encoding="utf-8"))
+    rules = [(r["theme"], re.compile("|".join(r["patterns"]), re.I)) for r in cfg["themes"]]
+    mentions = {k: re.compile("|".join(v), re.I) for k, v in cfg.get("mentions", {}).items()}
+    return rules, mentions
 
 
 def country_holidays(country, years):
     try:
         import holidays
         return holidays.country_holidays(country, years=years)
-    except Exception:  # unknown country or library missing
+    except Exception:
         return {}
 
 
@@ -468,37 +555,41 @@ def main():
     ap.add_argument("--country", default=None)
     ap.add_argument("--themes", default=None)
     ap.add_argument("--exclude-session", nargs="*", default=[])
-    ap.add_argument("--not-typos", nargs="*", default=[], help="words to never report as typos (names, Hinglish, slang)")
+    ap.add_argument("--not-typos", nargs="*", default=[], help="words never reported as typos (names, Hinglish, slang)")
     ap.add_argument("--out", type=Path, default=Path("stats.json"))
     args = ap.parse_args()
     tz = ZoneInfo(args.tz)
-
-    convs, notes = [], []
-    projects = []
-    if args.export:
-        raw_convs, projects = load_export(args.export)
-        convs += chats_from_export(raw_convs, projects)
-        notes.append(f"claude.ai export: {len(raw_convs)} conversations, {len(projects)} projects in file")
-    code_skips, n_code_files = C(), 0
-    if args.code_logs:
-        cs, code_skips, n_code_files = code_sessions(args.code_logs, set(args.exclude_session))
-        automated = [s for s in cs if s["automated"]]
-        convs += [s for s in cs if not s["automated"]]
-        notes.append(f"Claude Code: {n_code_files} log files, {len(cs)} sessions, "
-                     f"{len(automated)} skipped as automated")
-    else:
-        automated = []
-
-    # keep only conversations with at least one typed prompt
-    convs = [c for c in convs if c["prompts"]]
-    prompts = [Prompt(c["source"], c, ts, text, i == 0, c.get("project"))
-               for c in convs for i, (ts, text) in enumerate(c["prompts"])]
-    if not prompts:
-        sys.exit("no typed prompts found")
-    prompts.sort(key=lambda p: p.ts)
     local = lambda dt: dt.astimezone(tz)
 
-    sources = ["chat", "project", "code"]
+    convs, notes, projects, code_skips, n_code_files = [], [], [], C(), 0
+    if args.export:
+        ex = load_export(args.export)
+        projects = ex["projects"]
+        convs += chats_from_export(ex["conversations"], projects)
+        convs += design_from_export(ex["design_chats"])
+        notes.append(f"claude.ai export: {len(ex['conversations'])} conversations, {len(projects)} projects, "
+                     f"{len(ex['design_chats'])} Claude Design chats")
+    if args.code_logs:
+        cs, code_skips, n_code_files = code_sessions(args.code_logs, set(args.exclude_session))
+        convs += cs
+        notes.append(f"Claude Code: {n_code_files} log files, {len(cs)} sessions")
+
+    # ---- set aside: content missing from the export, and automated conversations
+    missing = [c for c in convs if c["content_missing"]]
+    convs = [c for c in convs if not c["content_missing"]]
+    openers = C(re.sub(r"\s+", " ", c["prompts"][0][1])[:80] for c in convs if c["prompts"] and c["source"] != "code")
+    for c in convs:
+        if c["prompts"] and c["source"] != "code" and len(c["prompts"][0][1]) > 40 \
+                and openers[re.sub(r"\s+", " ", c["prompts"][0][1])[:80]] >= 3:
+            c["automated"] = "same opening prompt in 3+ conversations (scheduled task)"
+    automated = [c for c in convs if c["automated"]]
+    convs = [c for c in convs if not c["automated"] and c["prompts"]]
+
+    prompts = sorted((Prompt(c["source"], c, ts, text, i == 0)
+                      for c in convs for i, (ts, text) in enumerate(c["prompts"])), key=lambda p: p.ts)
+    if not prompts:
+        sys.exit("no typed prompts found")
+    sources = ["chat", "project", "design", "code"]
     by_src = {s: [c for c in convs if c["source"] == s] for s in sources}
 
     # ---- totals & active time
@@ -512,8 +603,6 @@ def main():
 
     first, last = prompts[0].ts, prompts[-1].ts
     days_active = sorted({local(p.ts).date() for p in prompts})
-
-    # longest streak of consecutive active days
     best_streak, cur, best_end = 1, 1, days_active[0]
     for a, b in zip(days_active, days_active[1:]):
         cur = cur + 1 if b - a == timedelta(days=1) else 1
@@ -525,142 +614,127 @@ def main():
     weekdays = C(local(p.ts).strftime("%a") for p in prompts)
     months = C(local(p.ts).strftime("%Y-%m") for p in prompts)
     by_day = C(local(p.ts).date() for p in prompts)
-    years = sorted({d.year for d in by_day})
-    hol = country_holidays(args.country, years) if args.country else {}
+    hol = country_holidays(args.country, sorted({d.year for d in by_day})) if args.country else {}
 
     def day_info(d, n):
         dp = [p for p in prompts if local(p.ts).date() == d]
-        topconv = C(p.conv["title"] for p in dp).most_common(3)
+        top = C(p.conv["title"] for p in dp).most_common(5)
         return {"date": d.isoformat(), "weekday": d.strftime("%A"), "prompts": n,
-                "conversations": len({id(p.conv) for p in dp}),
-                "holiday": hol.get(d) if hol else None,
+                "conversations": len({id(p.conv) for p in dp}), "holiday": hol.get(d) if hol else None,
                 "first_prompt_local": local(min(p.ts for p in dp)).strftime("%H:%M"),
                 "last_prompt_local": local(max(p.ts for p in dp)).strftime("%H:%M"),
-                "top_conversations": [{"title": t, "prompts": k} for t, k in topconv]}
+                "top_conversations": [{"title": t, "prompts": k} for t, k in top]}
     busiest = [day_info(d, n) for d, n in by_day.most_common(5)]
-
+    holiday_days = sorted(({"date": d.isoformat(), "holiday": hol.get(d), "prompts": n}
+                           for d, n in by_day.items() if hol and hol.get(d)), key=lambda r: -r["prompts"])
     night = sum(hours[h] for h in range(0, 5))
+    late = sum(hours[h] for h in (22, 23, 0, 1, 2, 3, 4))
+    early = sum(hours[h] for h in (5, 6, 7))
     weekend = weekdays["Sat"] + weekdays["Sun"]
 
-    # ---- projects
-    proj_stats = C(c["project"] for c in convs if c.get("project"))
-    proj_prompts = C()
+    # ---- projects & themes
+    proj_stats = C(c["project"] for c in convs if c.get("project") and c["source"] == "project")
+    project_list = [{"name": (p.get("name") or "").strip(), "created": p.get("created_at"),
+                     "docs": len(p.get("docs") or []), "conversations": proj_stats.get((p.get("name") or "").strip(), 0)}
+                    for p in projects]
+    design_list = sorted(({"name": c["title"], "prompts": len(c["prompts"]), "messages": c["n_messages"],
+                           "created": c["created"].isoformat() if c["created"] else None}
+                          for c in by_src["design"]), key=lambda d: -d["messages"])
+    rules, mention_rx = load_themes(args.themes)
+    theme_convs, theme_prompts, untagged = C(), C(), []
     for c in convs:
-        if c.get("project"):
-            proj_prompts[c["project"]] += len(c["prompts"])
-    project_list = [{"name": p.get("name"), "docs": len(p.get("docs") or []),
-                     "created": p.get("created_at"), "is_starter": p.get("is_starter_project", False),
-                     "conversations": proj_stats.get(p.get("name"), 0),
-                     "prompts": proj_prompts.get(p.get("name"), 0)} for p in projects]
-    project_list.sort(key=lambda d: (-d["prompts"], -d["docs"]))
-    code_projects = C()
-    code_proj_prompts = C()
-    for c in by_src["code"]:
-        name = Path(c.get("cwd") or "unknown").name
-        code_projects[name] += 1
-        code_proj_prompts[name] += len(c["prompts"])
-
-    # ---- themes
-    rules = load_themes(args.themes)
-    theme_convs, theme_prompts = C(), C()
-    untagged = []
-    for c in convs:
-        hay = c["title"] + "\n" + c["prompts"][0][1][:400]
-        tags = [name for name, rx in rules if rx.search(hay)]
-        for t in tags[:1]:
-            theme_convs[t] += 1
-            theme_prompts[t] += len(c["prompts"])
-        if rules and not tags:
+        tag = next((name for name, rx in rules if rx.search(c["title"])), None) or \
+              next((name for name, rx in rules if rx.search(c["prompts"][0][1][:300])), None)
+        c["theme"] = tag
+        if tag:
+            theme_convs[tag] += 1
+            theme_prompts[tag] += len(c["prompts"])
+        elif rules:
             untagged.append(c["title"])
+    mentions = {}
+    for name, rx in mention_rx.items():
+        cs = [c for c in convs if rx.search(c["title"]) or any(rx.search(t) for _, t in c["prompts"])]
+        mentions[name] = {"conversations": len(cs),
+                          "prompts_mentioning": sum(1 for p in prompts if rx.search(p.text)),
+                          "prompts_in_those_conversations": sum(len(c["prompts"]) for c in cs),
+                          "first_local": local(min(c["prompts"][0][0] for c in cs)).strftime("%Y-%m-%d") if cs else None}
 
     # ---- what Claude did
-    tools_by_src = {s: C() for s in sources}
-    for c in convs:
-        tools_by_src[c["source"]].update(c["tools"])
+    tools_by_src = {s: sum((c["tools"] for c in by_src[s]), C()) for s in sources}
     tools_all = sum(tools_by_src.values(), C())
-    art = [a for c in convs for a in c["artifacts"]]
-    art_ids_created = {a["id"] for a in art if a.get("command") == "create" and a.get("id")}
-    art_types = C()
-    art_titles = {}
-    for a in art:
-        if a.get("command") == "create":
-            art_types[(a.get("type") or "?")] += 1
-            art_titles[a.get("id")] = a.get("title")
-    art_updates = C(a.get("id") for a in art if a.get("command") in ("update", "rewrite"))
-    most_iterated = [{"title": art_titles.get(i) or i, "revisions": n} for i, n in art_updates.most_common(5)]
-    files_created = [f for c in convs for f in c["files_created"]]
+    groups, ungrouped = C(), C()
+    for name, n in tools_all.items():
+        g = next((label for label, rx in TOOL_GROUPS if rx.search(name)), None)
+        (groups if g else ungrouped)[g or name] += n
+    chats_with_tools = sum(1 for c in convs if c["tools"])
+    artifacts = {}
+    for c in convs:
+        for a in c["artifacts"]:
+            artifacts.setdefault((c["id"], a["key"]), a.get("title") or "untitled")
+    files_out = sum(len(c["files_out"]) for c in convs)
     edits = sum((c.get("edits", C()) for c in by_src["code"]), C())
-
-    def short_path(p):
-        parts = Path(p).parts
-        return "/".join(parts[-2:]) if len(parts) >= 2 else p
-    most_edited = [{"file": short_path(f), "edits": n} for f, n in edits.most_common(10)]
-
+    most_edited = [{"file": "/".join(Path(f).parts[-2:]), "edits": n} for f, n in edits.most_common(10)]
     usage = sum((c.get("usage", C()) for c in by_src["code"]), C())
     token_stats = None
     if usage:
         inp = usage["input_tokens"] + usage["cache_read_input_tokens"] + usage["cache_creation_input_tokens"]
-        token_stats = {
-            "source": "Claude Code logs only (claude.ai exports contain no token counts)",
-            "input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"],
-            "cache_read_tokens": usage["cache_read_input_tokens"],
-            "cache_write_tokens": usage["cache_creation_input_tokens"],
-            "cache_read_share_of_input": round(usage["cache_read_input_tokens"] / inp, 3) if inp else None,
-        }
+        token_stats = {"source": "Claude Code logs only", "input_tokens": usage["input_tokens"],
+                       "output_tokens": usage["output_tokens"], "cache_read_tokens": usage["cache_read_input_tokens"],
+                       "cache_write_tokens": usage["cache_creation_input_tokens"],
+                       "cache_read_share_of_input": round(usage["cache_read_input_tokens"] / inp, 3) if inp else None}
+    design_tokens = {"input_tokens_logged": sum(c.get("design_tokens", 0) for c in by_src["design"]),
+                     "turns_with_a_count": sum(c.get("design_token_turns", 0) for c in by_src["design"]),
+                     "turns_total": sum(sum(1 for _ in c["assistant_text"]) for c in by_src["design"]),
+                     "note": "Claude Design logs input tokens on some turns only; claude.ai chats log none"}
 
-    # ---- longest conversation
+    # ---- longest conversations
     def conv_summary(c):
         ts = c["events"] or [p[0] for p in c["prompts"]]
-        return {"title": c["title"], "source": c["source"], "project": c.get("project"),
-                "prompts": len(c["prompts"]), "messages": c["n_messages"],
-                "start_local": local(min(ts)).strftime("%Y-%m-%d %H:%M"),
+        return {"title": c["title"], "source": c["source"], "theme": c.get("theme"), "prompts": len(c["prompts"]),
+                "messages": c["n_messages"], "start_local": local(min(ts)).strftime("%Y-%m-%d %H:%M"),
                 "span_hours": round((max(ts) - min(ts)).total_seconds() / 3600, 1),
-                "active_hours": round(active_time(ts)[0].total_seconds() / 3600, 1)}
-    longest = sorted(convs, key=lambda c: len(c["prompts"]), reverse=True)[:5]
+                "active_hours": round(active_time(ts)[0].total_seconds() / 3600, 1),
+                "tool_calls": sum(c["tools"].values()), "uploads": len(c["uploads"])}
+    longest = sorted(convs, key=lambda c: len(c["prompts"]), reverse=True)[:6]
+    longest_active = sorted(convs, key=lambda c: active_time(c["events"])[0], reverse=True)[:3]
 
     # ---- words, typos, politeness, pushback
     texts = [p.text for p in prompts]
+    raw_vocab = C(w for t in texts for w in words_of(t))
+    def norm(w):   # questions -> question when the singular also appears
+        return w[:-1] if w.endswith("s") and not w.endswith("ss") and raw_vocab.get(w[:-1]) else w
     doc_freq = C()
     for t in texts:
-        doc_freq.update({w for w in words_of(t) if w not in STOPWORDS and len(w) > 2 and w not in APOSTROPHE_SKIPS})
-    assistant_vocab = C()
-    for c in convs:
-        for t in c["assistant_text"]:
-            assistant_vocab.update(words_of(t))
+        doc_freq.update({norm(w) for w in words_of(t) if "'" not in w and w not in STOPWORDS and len(w) > 2
+                         and w not in APOSTROPHE_SKIPS and w not in SHORTHAND})
+    assistant_vocab = C(w for c in convs for t in c["assistant_text"] for w in words_of(t))
     typos = find_typos(texts, assistant_vocab, {w.lower() for w in args.not_typos})
-    apos = C()
-    for t in texts:
-        for w in words_of(t):
-            if w in APOSTROPHE_SKIPS:
-                apos[w] += 1
+    apos = C(w for t in texts for w in words_of(t) if w in APOSTROPHE_SKIPS)
     polite = {k: sum(1 for t in texts if rx.search(t)) for k, rx in POLITE.items()}
     replies = [p for p in prompts if not p.first]
-    push = {}
-    push_any = 0
-    push_examples = collections.defaultdict(list)
-    for p in prompts:
+    push, push_any, push_examples = C(), 0, collections.defaultdict(list)
+    for p in replies:   # pushback only makes sense as a reply to something Claude said
         hit = False
         for name, rx in PUSHBACK:
-            if rx.search(p.text[:300]):
-                push[name] = push.get(name, 0) + 1
+            if rx.search(p.text[:400]):
+                push[name] += 1
                 hit = True
-                if len(push_examples[name]) < 4 and len(p.text) < 120:
+                if len(push_examples[name]) < 6 and len(p.text) < 140:
                     push_examples[name].append(p.text.strip())
         push_any += hit
-    interrupts = sum(c.get("interrupts", 0) for c in by_src["code"])
-    rejections = sum(c.get("rejections", 0) for c in by_src["code"])
-    commands = sum((c.get("commands", C()) for c in by_src["code"]), C())
-
+    shorthand = C()
+    for t in texts:
+        shorthand.update(w for w in words_of(t) if w in SHORTHAND)
+    emoji = C(e for t in texts for e in EMOJI_RE.findall(t) if e not in "\U0001F3FB\U0001F3FC\U0001F3FD\U0001F3FE\U0001F3FF")
+    spice = {k: sum(1 for t in texts if re.search(rx, t, re.I)) for k, rx in SPICE.items()}
+    fillers = {k: {"prompts": sum(1 for t in texts if re.search(rx, t, re.I)),
+                   "times": sum(len(re.findall(rx, t, re.I)) for t in texts)} for k, rx in FILLERS.items()}
+    untitled_days = {local(t).date() for c in missing for t in c["events"]}
     lengths = [len(t) for t in texts]
-    uploads = C()
-    upload_ext = C()
-    for c in convs:
-        for kind, name, ftype in c["uploads"]:
-            ext = (Path(name).suffix.lower().lstrip(".") if name else "") or (ftype or kind)
-            is_img = kind == "image" or ftype in ("image",) or ext in ("png", "jpg", "jpeg", "gif", "webp", "heic")
-            uploads["images" if is_img else ("pasted text / docs" if kind == "attachment" else "files")] += 1
-            upload_ext[ext or "?"] += 1
+    word_counts = [len(t.split()) for t in texts]
+    uploads = C(kind for c in convs for kind, _ in c["uploads"].values())
 
+    missing_msgs = [m for c in missing for m in c["events"]]
     stats = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "timezone": args.tz, "holiday_country": args.country, "notes": notes,
@@ -668,63 +742,80 @@ def main():
                        "last_prompt_local": local(last).strftime("%Y-%m-%d %H:%M"),
                        "calendar_days": (local(last).date() - local(first).date()).days + 1,
                        "days_active": len(days_active),
-                       "longest_daily_streak": {"days": best_streak,
-                                                "ended": best_end.isoformat()}},
+                       "days_without_typed_prompts": [(days_active[0] + timedelta(i)).isoformat()
+                           for i in range((days_active[-1] - days_active[0]).days + 1)
+                           if days_active[0] + timedelta(i) not in set(days_active)],
+                       "days_active_incl_untitled_chats": len(set(days_active) | {d for d in untitled_days
+                           if days_active[0] <= d <= days_active[-1]}),
+                       "longest_daily_streak": {"days": best_streak, "ended": best_end.isoformat(),
+                                                "started": (best_end - timedelta(best_streak - 1)).isoformat()},
+                       "first_conversation": {"title": prompts[0].conv["title"], "text": prompts[0].text[:200]}},
         "totals": overall, "by_source": per_source,
-        "active_hours_method": "Prompts and replies are grouped into sessions; a gap over 30 min starts a new "
-                               "session; each session counts its first-to-last span (min 2 min). An estimate.",
+        "active_hours_method": "Prompts and replies grouped into sessions; a gap over 30 min starts a new session; "
+                               "each session counts its first-to-last span (min 2 min). An estimate.",
+        "set_aside": {
+            "content_missing": {"conversations": len(missing), "messages": len(missing_msgs),
+                                "human_messages": sum(c.get("n_human", 0) for c in missing),
+                                "first_local": local(min(missing_msgs)).strftime("%Y-%m-%d") if missing_msgs else None,
+                                "last_local": local(max(missing_msgs)).strftime("%Y-%m-%d") if missing_msgs else None,
+                                "note": "listed in the export with no title and no text, only timestamps"},
+            "automated": [{"title": c["title"], "source": c["source"], "reason": c["automated"]} for c in automated],
+            "identical_resends_skipped": sum(c["resends"] for c in convs),
+            "claude_code_skips": dict(code_skips)},
         "hours_local": [hours.get(h, 0) for h in range(24)],
         "weekdays": {d: weekdays.get(d, 0) for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]},
         "months": dict(sorted(months.items())),
         "peak_hour": hours.most_common(1)[0][0],
-        "night_owl": {"prompts_00_05": night, "share": round(night / len(prompts), 3)},
+        "night_owl": {"prompts_00_05": night, "share_00_05": round(night / len(prompts), 3),
+                      "prompts_22_05": late, "share_22_05": round(late / len(prompts), 3),
+                      "prompts_05_08": early},
         "weekend_share": round(weekend / len(prompts), 3),
-        "busiest_days": busiest,
-        "projects": {"claude_ai": project_list, "conversation_link_in_export": any(c.get("project") for c in convs),
-                     "claude_code_repos": [{"name": k, "sessions": v, "prompts": code_proj_prompts[k]}
-                                           for k, v in code_projects.most_common(10)]},
+        "busiest_days": busiest, "holiday_days": holiday_days[:10],
+        "projects": {"claude_ai": project_list, "chat_to_project_link_in_export": any(c["source"] == "project" for c in convs),
+                     "claude_design": design_list},
+        "mentions": mentions,
         "themes": {"conversations": theme_convs.most_common(), "prompts": theme_prompts.most_common(),
                    "untagged_count": len(untagged)},
         "claude_did": {
-            "tools_by_source": {s: v.most_common(25) for s, v in tools_by_src.items() if v},
-            "tools_total": tools_all.most_common(30),
-            "artifacts_created": len(art_ids_created), "artifact_types": art_types.most_common(),
-            "artifact_revisions": sum(art_updates.values()), "most_iterated_artifacts": most_iterated,
-            "files_created": len(files_created),
+            "tool_calls_total": sum(tools_all.values()), "conversations_with_tools": chats_with_tools,
+            "groups": groups.most_common(), "ungrouped_tools": ungrouped.most_common(20),
+            "tools_by_source": {s: v.most_common(20) for s, v in tools_by_src.items() if v},
+            "artifacts_published": len(artifacts), "artifact_titles": sorted(set(artifacts.values()))[:60],
+            "files_handed_over": files_out,
             "extended_thinking_blocks": sum(c["thinking"] for c in convs),
-            "most_edited_files": most_edited, "total_file_edits": sum(edits.values()),
-        },
-        "tokens": token_stats,
+            "most_edited_files": most_edited, "total_file_edits": sum(edits.values())},
+        "tokens": token_stats, "design_tokens": design_tokens,
         "longest_conversations": [conv_summary(c) for c in longest],
-        "top_words": doc_freq.most_common(60),
-        "top_words_method": "number of prompts containing the word (so a pasted log can't dominate); stopwords removed",
-        "typos": typos,
-        "apostrophe_skips": apos.most_common(10),
+        "longest_by_active_time": [conv_summary(c) for c in longest_active],
+        "top_words": doc_freq.most_common(80),
+        "top_words_method": "number of prompts containing the word (so one pasted block can't dominate); stopwords removed",
+        "typos": typos, "apostrophe_skips": apos.most_common(10),
         "politeness": polite,
-        "pushback": {"any": push_any, "share_of_all_prompts": round(push_any / len(prompts), 3),
+        "shorthand": [{"word": w, "means": SHORTHAND[w], "times": n} for w, n in shorthand.most_common(8)],
+        "emoji": {"total": sum(emoji.values()), "prompts_with_emoji": sum(1 for t in texts if EMOJI_RE.search(t)),
+                  "top": emoji.most_common(10)},
+        "spice": spice, "fillers": fillers,
+        "pushback": {"any": push_any, "follow_ups": len(replies),
                      "share_of_follow_ups": round(push_any / max(1, len(replies)), 3),
-                     "by_kind": push, "examples": push_examples,
-                     "claude_code_interrupts": interrupts if by_src["code"] else None,
-                     "claude_code_rejected_tool_calls": rejections if by_src["code"] else None},
-        "slash_commands": commands.most_common(15),
-        "prompt_length": {"median_chars": int(statistics.median(lengths)), "max_chars": max(lengths),
-                          "questions_share": round(sum(t.rstrip().endswith("?") for t in texts) / len(texts), 3),
-                          "one_word_prompts": sum(1 for t in texts if len(t.split()) == 1)},
+                     "by_kind": push.most_common(), "examples": push_examples,
+                     "claude_code_interrupts": sum(c.get("interrupts", 0) for c in by_src["code"]) if by_src["code"] else None,
+                     "claude_code_rejected_tool_calls": sum(c.get("rejections", 0) for c in by_src["code"]) if by_src["code"] else None},
+        "prompt_style": {"median_chars": int(statistics.median(lengths)), "max_chars": max(lengths),
+                         "median_words": int(statistics.median(word_counts)),
+                         "questions_share": round(sum(t.rstrip().endswith("?") for t in texts) / len(texts), 3),
+                         "one_word_prompts": sum(1 for n in word_counts if n == 1),
+                         "devanagari_prompts": sum(1 for t in texts if DEVANAGARI_RE.search(t)),
+                         "all_lowercase_prompts": sum(1 for t in texts if t == t.lower() and re.search('[a-z]', t))},
         "uploads": {"by_kind": dict(uploads), "total": sum(uploads.values()),
-                    "top_extensions": upload_ext.most_common(10)},
-        "skipped": {"claude_code": dict(code_skips),
-                    "automated_sessions": [{"id": s["id"][:8], "reason": s["automated"],
-                                            "prompts": len(s["prompts"])} for s in automated]},
-        "review": {
-            "conversations": sorted(([c["title"], c["source"], len(c["prompts"]),
-                                      local(c["prompts"][0][0]).strftime("%Y-%m-%d")] for c in convs),
-                                    key=lambda r: r[3]),
-            "untagged_titles": untagged[:400],
-        },
+                    "conversations_with_uploads": sum(1 for c in convs if c["uploads"])},
+        "review": {"conversations": sorted(([c["title"], c["source"], c.get("theme"), len(c["prompts"]),
+                                             local(c["prompts"][0][0]).strftime("%Y-%m-%d")] for c in convs),
+                                           key=lambda r: r[4]),
+                   "untagged_titles": untagged[:400]},
     }
     args.out.write_text(json.dumps(stats, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"wrote {args.out}: {overall['prompts']} prompts in {overall['conversations']} conversations "
-          f"({stats['date_range']['first_prompt_local']} → {stats['date_range']['last_prompt_local']} {args.tz})")
+          f"({stats['date_range']['first_prompt_local']} -> {stats['date_range']['last_prompt_local']} {args.tz})")
 
 
 if __name__ == "__main__":
