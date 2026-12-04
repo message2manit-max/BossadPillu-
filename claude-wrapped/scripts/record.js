@@ -5,7 +5,7 @@
 // each render one stretch of it; the pieces are then joined without re-encoding.
 //
 // Usage: node scripts/record.js <page.html> <out.mp4> [fps] [--workers N] [--frames N]
-//   --workers  parallel browsers (default 4)      --frames  stop after N frames (quick test)
+//   --workers  parallel browsers (default: cores - 1, at most 3)   --frames  stop after N frames (quick test)
 const { chromium } = require("playwright");
 const { spawn } = require("child_process");
 const { once } = require("events");
@@ -16,7 +16,7 @@ const path = require("path");
 const argv = process.argv.slice(2);
 const flag = k => { const i = argv.indexOf(k); return i < 0 ? null : argv.splice(i, 2)[1]; };
 const LIMIT = parseInt(flag("--frames") || "0", 10);
-const WORKERS = Math.max(1, parseInt(flag("--workers") || String(Math.min(4, os.cpus().length)), 10));
+const WORKERS = Math.max(1, parseInt(flag("--workers") || String(Math.max(1, Math.min(3, os.cpus().length - 1))), 10));
 const RANGE = flag("--range");                       // internal: "a:b" frames this process encodes
 const COUNT_ONLY = argv.includes("--count") && argv.splice(argv.indexOf("--count"), 1);
 const [SRC, OUT, fpsArg = "30"] = argv;
@@ -42,11 +42,12 @@ async function play({ from = 0, to = Infinity, out = null, log = false }) {
   const R = info.r;
   if (log) console.log(`frame ${R.w}x${R.h} at ${R.x},${R.y}; webgl ${info.gl}; ${info.durs.length} slides`);
   const fx = u => R.x + u * R.w, fy = v => R.y + v * R.h;
+  const cdp = await page.context().newCDPSession(page);   // direct screenshots, about twice as fast as page.screenshot
 
   let ff = null, ffDone = null;
   if (out) {
     ff = spawn("ffmpeg", ["-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", "-",
-      "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String(FPS), out],
+      "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String(FPS), out],
       { stdio: ["pipe", "inherit", "inherit"] });
     ffDone = once(ff, "close");
   }
@@ -56,7 +57,8 @@ async function play({ from = 0, to = Infinity, out = null, log = false }) {
     if (stop) return;
     await page.evaluate(dt => window.__wrap.step(dt), DT);
     if (out && frames >= from) {
-      const buf = await page.screenshot({ type: "jpeg", quality: 92 });
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 92 });
+      const buf = Buffer.from(data, "base64");
       if (!ff.stdin.write(buf)) await once(ff.stdin, "drain");
     }
     frames++;
@@ -89,25 +91,29 @@ async function play({ from = 0, to = Infinity, out = null, log = false }) {
     const d = durs[i];
     const wander = Math.max(.6, d - 1.15);
     if (i === 0) { await moveTo(fx(.66), fy(.62), 1.0, .1); }
-    // drift through a couple of points so the background bends and glows
-    await moveTo(fx(pick(.25, .8)), fy(pick(.25, .75)), wander * .5);
-    if (i === 8) {                                            // show hold to pause once
-      await moveTo(fx(.55), fy(.5), .35);
-      await press(1.5);
+    // drift through a few points so the background bends and glows, resting between moves so the slide can be read
+    const legs = Math.max(2, Math.round(wander / 3.4));
+    for (let j = 0; j < legs && !stop; j++) {
+      const seg = wander / legs - (i === 0 && j === 0 ? 1.0 : 0);
+      if (i === 8 && j === Math.floor(legs / 2)) {            // show hold to pause once
+        await moveTo(fx(.55), fy(.5), .35);
+        await press(1.5);
+      }
+      await moveTo(fx(pick(.25, .8)), fy(pick(.25, .78)), Math.max(.4, seg * .62));
+      await idle(seg * .38);
     }
-    await moveTo(fx(pick(.3, .75)), fy(pick(.3, .8)), wander * .5 - (i === 0 ? 1.0 : 0));
     await moveTo(fx(pick(.76, .86)), fy(pick(.42, .66)), .75, .12);   // tap the right side to go on
     await press(.13);
   }
   // summary: look around, then press Replay so the video loops back to the start
-  await moveTo(fx(.5), fy(.42), 2.0);
-  await moveTo(fx(.7), fy(.6), 1.4);
+  await moveTo(fx(.5), fy(.42), 1.4);
+  await moveTo(fx(.7), fy(.6), 1.0);
   const btn = await page.evaluate(() => { const b = document.getElementById("replay").getBoundingClientRect(); return { x: b.left + b.width * .55, y: b.top + b.height * .55 }; });
-  await moveTo(btn.x, btn.y, .9, .1);
-  await idle(.6);
+  await moveTo(btn.x, btn.y, .8, .1);
+  await idle(.5);
   await press(.13);
-  await moveTo(fx(.62), fy(.55), 1.2);
-  await idle(.9);
+  await moveTo(fx(.62), fy(.55), 1.0);
+  await idle(.7);
 
   if (ff) { ff.stdin.end(); await ffDone; }
   await browser.close();
