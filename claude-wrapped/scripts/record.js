@@ -1,26 +1,35 @@
 // Record a walkthrough video of a built Wrapped page: phone frame centred on a light grey page,
 // a visible cursor that stirs the background and taps through every slide.
-// Frames are rendered on a virtual clock (so nothing stutters) and piped to ffmpeg as H.264.
-// Usage: node scripts/record.js <page.html> <out.mp4> [fps] [--frames N]   (--frames: short test run)
+// Frames are rendered on a virtual clock (so nothing stutters) and encoded as H.264.
+// The cursor path is deterministic, so the timeline can be split across several browsers that
+// each render one stretch of it; the pieces are then joined without re-encoding.
+//
+// Usage: node scripts/record.js <page.html> <out.mp4> [fps] [--workers N] [--frames N]
+//   --workers  parallel browsers (default 4)      --frames  stop after N frames (quick test)
 const { chromium } = require("playwright");
 const { spawn } = require("child_process");
 const { once } = require("events");
+const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const argv = process.argv.slice(2);
 const flag = k => { const i = argv.indexOf(k); return i < 0 ? null : argv.splice(i, 2)[1]; };
 const LIMIT = parseInt(flag("--frames") || "0", 10);
+const WORKERS = Math.max(1, parseInt(flag("--workers") || String(Math.min(4, os.cpus().length)), 10));
+const RANGE = flag("--range");                       // internal: "a:b" frames this process encodes
+const COUNT_ONLY = argv.includes("--count") && argv.splice(argv.indexOf("--count"), 1);
 const [SRC, OUT, fpsArg = "30"] = argv;
-if (!SRC || !OUT) { console.error("usage: node record.js <page.html> <out.mp4> [fps] [--frames N]"); process.exit(2); }
+if (!SRC || (!OUT && !COUNT_ONLY)) { console.error("usage: node record.js <page.html> <out.mp4> [fps] [--workers N] [--frames N]"); process.exit(2); }
 const FPS = parseInt(fpsArg, 10), DT = 1000 / FPS;
-
-// deterministic wander
-let seed = 20261204;
-const rand = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const easeInOut = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const BROWSER_ARGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"];
 
-(async () => {
-  const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+// Play the whole story. Every frame is stepped; only frames inside [from, to) are captured.
+async function play({ from = 0, to = Infinity, out = null, log = false }) {
+  let seed = 20261204;
+  const rand = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const browser = await chromium.launch({ args: BROWSER_ARGS });
   const page = await browser.newPage({ viewport: { width: 540, height: 960 }, deviceScaleFactor: 2 });
   page.on("pageerror", e => console.error("page error:", String(e)));
   await page.goto("file://" + path.resolve(SRC) + "?capture&bg=f2f2f1");
@@ -31,24 +40,28 @@ const easeInOut = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
     return { durs: window.__wrap.durations, r: { x: r.left, y: r.top, w: r.width, h: r.height }, gl: window.__wrap.state.gl };
   });
   const R = info.r;
-  console.log(`frame ${R.w}x${R.h} at ${R.x},${R.y}; webgl ${info.gl}; ${info.durs.length} slides`);
+  if (log) console.log(`frame ${R.w}x${R.h} at ${R.x},${R.y}; webgl ${info.gl}; ${info.durs.length} slides`);
   const fx = u => R.x + u * R.w, fy = v => R.y + v * R.h;
 
-  const ff = spawn("ffmpeg", ["-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", "-",
-    "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String(FPS), OUT],
-    { stdio: ["pipe", "inherit", "inherit"] });
-  const ffDone = once(ff, "close");
-
+  let ff = null, ffDone = null;
+  if (out) {
+    ff = spawn("ffmpeg", ["-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", "-",
+      "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String(FPS), out],
+      { stdio: ["pipe", "inherit", "inherit"] });
+    ffDone = once(ff, "close");
+  }
   let frames = 0, stop = false;
   const t0 = Date.now();
   async function frame() {
     if (stop) return;
     await page.evaluate(dt => window.__wrap.step(dt), DT);
-    const buf = await page.screenshot({ type: "jpeg", quality: 92 });
-    if (!ff.stdin.write(buf)) await once(ff.stdin, "drain");
+    if (out && frames >= from) {
+      const buf = await page.screenshot({ type: "jpeg", quality: 92 });
+      if (!ff.stdin.write(buf)) await once(ff.stdin, "drain");
+    }
     frames++;
-    if (frames % (FPS * 10) === 0) console.log(`${(frames / FPS).toFixed(0)} s of video, ${((Date.now() - t0) / 1000).toFixed(0)} s elapsed`);
-    if (LIMIT && frames >= LIMIT) stop = true;
+    if (log && frames % (FPS * 10) === 0) console.log(`${(frames / FPS).toFixed(0)} s of video, ${((Date.now() - t0) / 1000).toFixed(0)} s elapsed`);
+    if (frames >= to || (LIMIT && frames >= LIMIT)) stop = true;
   }
 
   // cursor motion: curved, eased paths with a slight hand wobble
@@ -66,11 +79,7 @@ const easeInOut = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
     }
   }
   async function idle(secs) { for (let k = Math.round(secs * FPS); k > 0 && !stop; k--) await frame(); }
-  async function press(secs) {
-    await page.mouse.down();
-    await idle(secs);
-    await page.mouse.up();
-  }
+  async function press(secs) { await page.mouse.down(); await idle(secs); await page.mouse.up(); }
   const pick = (lo, hi) => lo + rand() * (hi - lo);
 
   // story
@@ -100,8 +109,40 @@ const easeInOut = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
   await moveTo(fx(.62), fy(.55), 1.2);
   await idle(.9);
 
-  ff.stdin.end();
-  await ffDone;
+  if (ff) { ff.stdin.end(); await ffDone; }
   await browser.close();
-  console.log(`wrote ${OUT}: ${frames} frames, ${(frames / FPS).toFixed(1)} s, rendered in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-})();
+  return frames;
+}
+
+(async () => {
+  if (COUNT_ONLY) { console.log(await play({})); return; }
+  if (RANGE) { const [a, b] = RANGE.split(":").map(Number); await play({ from: a, to: b, out: OUT }); return; }
+  const t0 = Date.now();
+  if (WORKERS === 1 || LIMIT) {
+    const n = await play({ out: OUT, log: true });
+    console.log(`wrote ${OUT}: ${n} frames, ${(n / FPS).toFixed(1)} s, rendered in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+    return;
+  }
+  // 1. a quick pass without screenshots to learn how many frames the story has
+  const total = await play({});
+  console.log(`${total} frames (${(total / FPS).toFixed(1)} s); rendering in ${WORKERS} parts`);
+  // 2. render the parts side by side
+  const chunk = Math.ceil(total / WORKERS), parts = [];
+  const procs = [];
+  for (let k = 0; k < WORKERS; k++) {
+    const a = k * chunk, b = Math.min(total, a + chunk);
+    if (a >= b) break;
+    const part = `${OUT}.part${k}.mp4`; parts.push(part);
+    const p = spawn(process.execPath, [__filename, SRC, part, String(FPS), "--range", `${a}:${b}`], { stdio: ["ignore", "inherit", "inherit"] });
+    procs.push(once(p, "close").then(([code]) => { if (code) throw new Error(`part ${k} failed (${code})`); console.log(`part ${k + 1}/${WORKERS} done after ${((Date.now() - t0) / 1000).toFixed(0)} s`); }));
+  }
+  await Promise.all(procs);
+  // 3. join without re-encoding
+  const list = `${OUT}.parts.txt`;
+  fs.writeFileSync(list, parts.map(p => `file '${path.resolve(p).replace(/'/g, "'\\''")}'`).join("\n") + "\n");
+  const cat = spawn("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", "-movflags", "+faststart", OUT], { stdio: "inherit" });
+  const [code] = await once(cat, "close");
+  if (code) throw new Error("joining the parts failed");
+  for (const p of [...parts, list]) fs.unlinkSync(p);
+  console.log(`wrote ${OUT}: ${total} frames, ${(total / FPS).toFixed(1)} s, rendered in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+})().catch(e => { console.error(e); process.exit(1); });

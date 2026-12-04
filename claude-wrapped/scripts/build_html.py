@@ -41,7 +41,7 @@ def pick(stats, extras):
                   "active": dr["days_active"], "streak": dr["longest_daily_streak"],
                   "idleDays": len(dr["days_without_typed_prompts"])},
         "totals": stats["totals"],
-        "themes": [{"name": n, "prompts": p, "chats": theme_convs.get(n, 0)} for n, p in theme_prompts[:5]],
+        "themes": [{"name": n, "prompts": p, "chats": theme_convs.get(n, 0)} for n, p in theme_prompts[:6]],
         "sideThemeChats": theme_convs.get(extras.get("sideTheme", ""), 0),
         "hours": stats["hours_local"], "peakHour": stats["peak_hour"],
         "weekdays": stats["weekdays"], "weekendShare": stats["weekend_share"],
