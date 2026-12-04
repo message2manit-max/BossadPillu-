@@ -5,7 +5,7 @@
 // each render one stretch of it; the pieces are then joined without re-encoding.
 //
 // Usage: node scripts/record.js <page.html> <out.mp4> [fps] [--workers N] [--frames N]
-//   --workers  parallel browsers (default: cores - 1, at most 3)   --frames  stop after N frames (quick test)
+//   --workers  parallel browsers (default 1; only helps on machines with spare cores)   --frames  stop after N frames (quick test)
 const { chromium } = require("playwright");
 const { spawn } = require("child_process");
 const { once } = require("events");
@@ -16,7 +16,7 @@ const path = require("path");
 const argv = process.argv.slice(2);
 const flag = k => { const i = argv.indexOf(k); return i < 0 ? null : argv.splice(i, 2)[1]; };
 const LIMIT = parseInt(flag("--frames") || "0", 10);
-const WORKERS = Math.max(1, parseInt(flag("--workers") || String(Math.max(1, Math.min(3, os.cpus().length - 1))), 10));
+const WORKERS = Math.max(1, parseInt(flag("--workers") || "1", 10));
 const RANGE = flag("--range");                       // internal: "a:b" frames this process encodes
 const COUNT_ONLY = argv.includes("--count") && argv.splice(argv.indexOf("--count"), 1);
 const [SRC, OUT, fpsArg = "30"] = argv;
@@ -42,12 +42,11 @@ async function play({ from = 0, to = Infinity, out = null, log = false }) {
   const R = info.r;
   if (log) console.log(`frame ${R.w}x${R.h} at ${R.x},${R.y}; webgl ${info.gl}; ${info.durs.length} slides`);
   const fx = u => R.x + u * R.w, fy = v => R.y + v * R.h;
-  const cdp = await page.context().newCDPSession(page);   // direct screenshots, about twice as fast as page.screenshot
 
   let ff = null, ffDone = null;
   if (out) {
     ff = spawn("ffmpeg", ["-y", "-loglevel", "error", "-f", "image2pipe", "-framerate", String(FPS), "-c:v", "mjpeg", "-i", "-",
-      "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String(FPS), out],
+      "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-r", String(FPS), out],
       { stdio: ["pipe", "inherit", "inherit"] });
     ffDone = once(ff, "close");
   }
@@ -57,8 +56,7 @@ async function play({ from = 0, to = Infinity, out = null, log = false }) {
     if (stop) return;
     await page.evaluate(dt => window.__wrap.step(dt), DT);
     if (out && frames >= from) {
-      const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 92 });
-      const buf = Buffer.from(data, "base64");
+      const buf = await page.screenshot({ type: "jpeg", quality: 92 });   // full device resolution (1080x1920)
       if (!ff.stdin.write(buf)) await once(ff.stdin, "drain");
     }
     frames++;
