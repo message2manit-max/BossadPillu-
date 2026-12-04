@@ -3,3 +3,4 @@ data/
 stats.json
 *.zip
 out/
+private/
