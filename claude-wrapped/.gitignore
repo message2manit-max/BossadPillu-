@@ -1,0 +1,5 @@
+# Personal Claude export data and derived stats never get committed.
+data/
+stats.json
+*.zip
+out/
